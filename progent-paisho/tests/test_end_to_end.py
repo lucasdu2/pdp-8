@@ -24,7 +24,7 @@ from progent_paisho.paisho import Connection
 
 PAISHO_BIN = Path(os.environ.get(
     "PAISHO_BIN",
-    Path(__file__).resolve().parents[3] / "paisho" / "paisho" / "target" / "release" / "paisho",
+    Path(__file__).resolve().parents[4] / "paisho" / "paisho" / "target" / "release" / "paisho",
 ))
 
 BILL_IBAN = "UK12345678901234567890"

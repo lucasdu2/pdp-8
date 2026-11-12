@@ -2,7 +2,7 @@
 
 [Progent](https://arxiv.org/abs/2504.11703)'s `secagent` library, as vendored in AgentDyn
 (02217f6e9, `src/agentdojo/defenses/progent`), with an agent harness that runs it against
-[paisho](../../paisho) benchmarks instead of AgentDojo/AgentDyn.
+[paisho](../../../paisho) benchmarks instead of AgentDojo/AgentDyn.
 
 - `secagent/` is Progent, **unmodified** (see this repository's first commit).
 - `progent_paisho/` is the harness:
