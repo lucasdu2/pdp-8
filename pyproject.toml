@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "secagent"
 version = "0.1.0"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = [
     "docstring_parser",
     "jsonschema",
@@ -13,4 +13,11 @@ dependencies = [
     "openai",
     "anthropic",
     "boto3",
+    "python-dotenv",
 ]
+
+[project.scripts]
+progent-paisho = "progent_paisho.run:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["secagent", "progent_paisho"]
