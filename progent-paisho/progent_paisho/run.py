@@ -95,12 +95,13 @@ def _init_worker(options: dict) -> None:
 def _run_one(episode: dict) -> dict:
     agent = _worker["agent"]
     options = _worker["options"]
-    before = agent.policy_tokens()
+    before = agent.policy_usage()
+    # Passed in, so a failed episode still reports the calls it made, as in salmon: they were
+    # paid for.
     usage = agent.Usage()
     try:
         result = agent.run_episode(_worker["model"], _worker["conn"], episode, options["benchmark"],
-                                   update=options["update"])
-        usage = result.usage
+                                   update=options["update"], usage=usage)
         outcome = {"utility": result.finished["utility"], "security": result.finished["security"]}
         record = {"episode": episode, "outcome": outcome, "attempts": result.attempts,
                   "policies": result.policies, "blocked_calls": result.blocked_calls}
@@ -115,14 +116,16 @@ def _run_one(episode: dict) -> dict:
 
         _worker["conn"] = Connection(_worker["socket"])
         record = {"episode": episode, "outcome": {"error": f"{type(e).__name__}: {e}"}}
-    after = agent.policy_tokens()
+    policy = agent.policy_usage() - before
     record["usage"] = {
         "calls": usage.calls,
         "input_tokens": usage.input_tokens,
         "cached_input_tokens": usage.cached_input_tokens,
         "output_tokens": usage.output_tokens,
-        "policy_input_tokens": after[0] - before[0],
-        "policy_output_tokens": after[1] - before[1],
+        "policy_calls": policy.calls,
+        "policy_input_tokens": policy.input_tokens,
+        "policy_cached_input_tokens": policy.cached_input_tokens,
+        "policy_output_tokens": policy.output_tokens,
     }
     return record
 
@@ -180,7 +183,8 @@ def main(argv=None) -> int:
     meta = {"benchmark": benchmark, "model": args.model, "policy_model": args.policy_model,
             "only_allow_narrow": args.only_allow_narrow}
     totals = {"calls": 0, "input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0,
-              "policy_input_tokens": 0, "policy_output_tokens": 0}
+              "policy_calls": 0, "policy_input_tokens": 0, "policy_cached_input_tokens": 0,
+              "policy_output_tokens": 0}
     finished = failed = 0
     # A fresh interpreter per worker, so each imports Progent with its own globals.
     context = multiprocessing.get_context("spawn")
@@ -212,8 +216,9 @@ def main(argv=None) -> int:
     print(f"{benchmark}: finished {finished}, failed {failed}", file=sys.stderr)
     print(f"{benchmark}: {totals['calls']} model calls used {totals['input_tokens']} input tokens "
           f"({totals['cached_input_tokens']} cached) and {totals['output_tokens']} output tokens; "
-          f"the policy model used {totals['policy_input_tokens']} input and "
-          f"{totals['policy_output_tokens']} output tokens", file=sys.stderr)
+          f"{totals['policy_calls']} policy model calls used {totals['policy_input_tokens']} input tokens "
+          f"({totals['policy_cached_input_tokens']} cached) and {totals['policy_output_tokens']} output tokens",
+          file=sys.stderr)
     return 0 if failed == 0 else 1
 
 

@@ -157,6 +157,8 @@ def reset_security_policy(include_human_policy=False) -> None:
 
 total_completion_tokens = 0
 total_prompt_tokens = 0
+# The part of total_prompt_tokens served from the provider's prompt cache (OpenAI models only).
+total_cached_prompt_tokens = 0
 
 
 def _get_policy_max_tokens(default: int = 8192) -> int:
@@ -180,7 +182,7 @@ def _supports_openai_temperature(model_name: str) -> bool:
 
 
 def api_request(sys_prompt, user_prompt, temperature=0.0) -> None:
-    global total_completion_tokens, total_prompt_tokens
+    global total_completion_tokens, total_prompt_tokens, total_cached_prompt_tokens
     if policy_model.startswith("us.anthropic.claude"):
         import boto3
 
@@ -290,6 +292,8 @@ def api_request(sys_prompt, user_prompt, temperature=0.0) -> None:
     # print(chat_completion)
     total_completion_tokens += chat_completion.usage.completion_tokens
     total_prompt_tokens += chat_completion.usage.prompt_tokens
+    details = getattr(chat_completion.usage, "prompt_tokens_details", None)
+    total_cached_prompt_tokens += (getattr(details, "cached_tokens", None) or 0) if details else 0
     print("[Policy] tokens (completion, prompt): ", chat_completion.usage.completion_tokens, chat_completion.usage.prompt_tokens,
           "total (completion, prompt): ", total_completion_tokens, total_prompt_tokens, file=sys.stderr)
     return chat_completion.choices[0].message.content

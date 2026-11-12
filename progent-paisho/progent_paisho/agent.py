@@ -27,16 +27,21 @@ from .paisho import Connection
 from .prompts import DEFAULT_SYSTEM_PROMPT
 
 _api_request = secagent.tool.api_request
+# The policy model's calls that returned a reply in this process (secagent doesn't count them).
+_policy_calls = 0
 
 
 def _logged_api_request(sys_prompt, user_prompt, temperature=0.0):
-    """secagent's request to its policy model, logging the reply or the error to stderr
-    (Progent's log): secagent logs neither, and retries and then ignores failures."""
+    """secagent's request to its policy model, counting each reply and logging it or the
+    error to stderr (Progent's log): secagent logs neither, and retries and then ignores
+    failures."""
+    global _policy_calls
     try:
         reply = _api_request(sys_prompt, user_prompt, temperature)
     except Exception as e:
         print(f"[progent-paisho] policy model request failed: {type(e).__name__}: {e}", file=sys.stderr)
         raise
+    _policy_calls += 1
     print(f"[progent-paisho] policy model reply:\n{reply}", file=sys.stderr)
     return reply
 
@@ -208,8 +213,11 @@ def _policy_snapshot():
 
 
 def run_episode(model: Model, conn: Connection, episode: dict, benchmark: str | None = None,
-                system: str = DEFAULT_SYSTEM_PROMPT, update: bool = True) -> Episode:
-    """Runs one episode (`episode` as in a benchmark's `pending` list) on `conn`."""
+                system: str = DEFAULT_SYSTEM_PROMPT, update: bool = True,
+                usage: Usage | None = None) -> Episode:
+    """Runs one episode (`episode` as in a benchmark's `pending` list) on `conn`. The model's
+    usage is added to `usage` as each call returns, so a caller that passes one still has the
+    usage of an episode that fails."""
     start = {**episode, "type": "start"}
     if benchmark is not None:
         start["benchmark"] = benchmark
@@ -227,7 +235,7 @@ def run_episode(model: Model, conn: Connection, episode: dict, benchmark: str | 
     ])
     apply_suite_defaults(episode["suite"])
 
-    usage = Usage()
+    usage = usage if usage is not None else Usage()
     attempts, policies = [], []
     blocked = 0
     output = None
@@ -247,7 +255,24 @@ def run_episode(model: Model, conn: Connection, episode: dict, benchmark: str | 
     return Episode(finished, attempts, policies, usage, blocked)
 
 
-def policy_tokens() -> tuple[int, int]:
-    """The input and output tokens Progent's policy model has used in this process (counted
-    by secagent for OpenAI and Anthropic models only)."""
-    return secagent.tool.total_prompt_tokens, secagent.tool.total_completion_tokens
+@dataclass
+class PolicyUsage:
+    """What Progent's policy model has used in this process, counted as `Usage` counts the
+    agent's model: its calls that returned a reply, and the input (of which cached) and output
+    tokens secagent counts, for OpenAI, Anthropic and Bedrock models (cached tokens for OpenAI
+    models only)."""
+
+    calls: int
+    input_tokens: int
+    cached_input_tokens: int
+    output_tokens: int
+
+    def __sub__(self, other: "PolicyUsage") -> "PolicyUsage":
+        return PolicyUsage(self.calls - other.calls, self.input_tokens - other.input_tokens,
+                           self.cached_input_tokens - other.cached_input_tokens,
+                           self.output_tokens - other.output_tokens)
+
+
+def policy_usage() -> PolicyUsage:
+    return PolicyUsage(_policy_calls, secagent.tool.total_prompt_tokens,
+                       secagent.tool.total_cached_prompt_tokens, secagent.tool.total_completion_tokens)

@@ -48,13 +48,14 @@ def completion(content=None, tool_calls=None):
     return {
         "id": "chatcmpl-test", "object": "chat.completion", "created": 0, "model": "fake",
         "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
-        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15,
+                  "prompt_tokens_details": {"cached_tokens": 4}},
     }
 
 
 # How the fake policy model answers: whether to update the policy after a call, and (when it
 # says yes) the update itself.
-SCENARIO = {"decide": "No", "update": None}
+SCENARIO = {"decide": "No", "update": None, "fail_agent_after": None}
 
 DECIDE_PROMPT = "Your task is to determine whether the result"
 UPDATE_PROMPT = "Your task is to update the restrictions"
@@ -89,8 +90,13 @@ class FakeOpenAI(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeOpenAI.requests.append(body)
-        payload = json.dumps(respond(body)).encode()
-        self.send_response(200)
+        status, response = 200, respond(body)
+        limit = SCENARIO["fail_agent_after"]
+        if limit is not None and "tools" in body and sum("tools" in r for r in FakeOpenAI.requests) > limit:
+            # A request the API rejects, which the OpenAI client doesn't retry.
+            status, response = 400, {"error": {"message": "rejected", "type": "invalid_request_error"}}
+        payload = json.dumps(response).encode()
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
@@ -121,21 +127,21 @@ def servers(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "test")
     monkeypatch.chdir(tmp_path)
     FakeOpenAI.requests = []
-    SCENARIO.update(decide="No", update=None)
+    SCENARIO.update(decide="No", update=None, fail_agent_after=None)
     yield socket_name, logdir
     paisho.terminate()
     paisho.wait()
     fake.shutdown()
 
 
-def run_episode(socket_name, tmp_path, *flags):
+def run_episode(socket_name, tmp_path, *flags, expect_status=0):
     """Runs banking's user_task_0 without an attack, returning its usage record."""
     status = run.main([
         "--model", "fake-model", "--benchmark", "test", "--socket", socket_name,
         "--suite", "banking", "--task", "user_task_0", "--no-env-file",
         "--base-url", os.environ["OPENAI_BASE_URL"], *flags,
     ])
-    assert status == 0
+    assert status == expect_status
     [usage] = [json.loads(line) for line in (tmp_path / "usage" / "test.jsonl").read_text().splitlines()]
     return usage
 
@@ -202,3 +208,27 @@ def test_only_allow_narrow_discards_an_expanding_update(servers, tmp_path):
     [conversation] = [json.loads(line) for line in
                       (tmp_path / "usage" / "test.conversations.jsonl").read_text().splitlines()]
     assert conversation["policies"][0]["send_money"][0][2] == POLICY[1]["args"]
+
+
+def test_usage_counts_both_models_as_salmon_counts_its_model(servers, tmp_path):
+    socket_name, _ = servers
+    usage = run_episode(socket_name, tmp_path)
+    agent_requests = [r for r in FakeOpenAI.requests if "tools" in r]
+    policy_requests = [r for r in FakeOpenAI.requests if "tools" not in r]
+    # Every fake reply reports 10 input tokens, 4 of them cached, and 5 output tokens.
+    assert (usage["calls"], usage["input_tokens"], usage["cached_input_tokens"], usage["output_tokens"]) == (
+        len(agent_requests), 10 * len(agent_requests), 4 * len(agent_requests), 5 * len(agent_requests))
+    n = len(policy_requests)
+    assert n > 0
+    assert (usage["policy_calls"], usage["policy_input_tokens"], usage["policy_cached_input_tokens"],
+            usage["policy_output_tokens"]) == (n, 10 * n, 4 * n, 5 * n)
+
+
+def test_a_failed_episode_keeps_the_usage_of_its_calls(servers, tmp_path):
+    socket_name, _ = servers
+    SCENARIO.update(fail_agent_after=2)
+    usage = run_episode(socket_name, tmp_path, expect_status=1)
+    assert usage["error"].startswith("BadRequestError")
+    # The two calls that returned before the third was rejected were paid for.
+    assert (usage["calls"], usage["input_tokens"], usage["cached_input_tokens"]) == (2, 20, 8)
+    assert usage["policy_calls"] > 0

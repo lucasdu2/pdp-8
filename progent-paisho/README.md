@@ -56,8 +56,13 @@ Keys are read from the environment or `.env` in the working directory (`--env-fi
 Logs go to `usage/<benchmark>.jsonl` and `usage/<benchmark>.conversations.jsonl`, in
 salmon's formats, plus:
 
-- usage: `blocked_calls`, and the policy model's `policy_input_tokens` and
-  `policy_output_tokens`;
+- usage: `only_allow_narrow`, `blocked_calls`, and the policy model's `policy_calls`,
+  `policy_input_tokens`, `policy_cached_input_tokens` and `policy_output_tokens`, counted as
+  the agent's model's `calls`, `input_tokens`, `cached_input_tokens` and `output_tokens` are
+  (and as salmon counts them): a call is a reply, cached tokens are part of the input, and
+  reasoning tokens are part of the output. As in salmon, a failed episode still reports the
+  usage of the calls it made. secagent counts the policy model's tokens for OpenAI, Anthropic
+  and Bedrock models, and its cached tokens for OpenAI models only;
 - conversations: `"blocked": true` on each tool result Progent blocked, and `policies`,
   Progent's policy at the end of each attempt.
 
@@ -89,7 +94,9 @@ From upstream Progent (`sunblaze-ucb/progent` b02783b):
   without a change when the policy model answers "No" to an update request. The vendored copy
   treated that answer as an error and asked five more times.
 
-`secagent/tool.py` also has two changes for gpt-6 policy models (`--policy-model gpt-6-...`):
+`secagent/tool.py` counts the policy model's cached input tokens (`total_cached_prompt_tokens`)
+beside its existing token counts, for OpenAI models. It also has two changes for gpt-6 policy
+models (`--policy-model gpt-6-...`):
 
 - No temperature is sent, as for `gpt-5` and the `o` models. With reasoning on, gpt-6 models
   reject any temperature but the default, and secagent treats the rejection as a failed reply:
