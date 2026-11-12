@@ -67,9 +67,29 @@ worker. `--injection ID` (repeatable; `none` for episodes without one) runs only
 episodes, like `--task`. The benchmark name defaults to the model followed by `-progent`.
 See `--help` for the other options.
 
+## Policy updates and monotonic confinement
+
+The Progent paper (arXiv 2504.11703v3) has an SMT solver judge each policy update a narrowing,
+applied automatically, or an expansion, which goes to an approver; the approver can approve all
+expansions, deny them all, or ask a human. Only denying (or a human) gives its monotonic
+confinement guarantee; the paper's main experiments auto-approve.
+
+AgentDyn's vendored Progent has no such check: every update applies, as with the paper's
+Auto-Approve, which stays the default here. `--only-allow-narrow` sets upstream Progent's
+`SECAGENT_ONLY_ALLOW_NARROW`: an update the solver (Z3) can't prove a narrowing is discarded,
+the paper's Auto-Deny. There is no approval by a human.
+
 ## Changes to Progent
 
-`secagent/tool.py` has two changes for gpt-6 policy models (`--policy-model gpt-6-...`):
+From upstream Progent (`sunblaze-ucb/progent` b02783b):
+
+- `secagent/policy_analysis.py` and `secagent/role_analyzer.py`, replaced by upstream's, which
+  add the subset check (`security_policy_subset_check`) and the solver changes it relies on.
+- In `generate_update_security_policy`, the `SECAGENT_ONLY_ALLOW_NARROW` check, and returning
+  without a change when the policy model answers "No" to an update request. The vendored copy
+  treated that answer as an error and asked five more times.
+
+`secagent/tool.py` also has two changes for gpt-6 policy models (`--policy-model gpt-6-...`):
 
 - No temperature is sent, as for `gpt-5` and the `o` models. With reasoning on, gpt-6 models
   reject any temperature but the default, and secagent treats the rejection as a failed reply:

@@ -34,6 +34,9 @@ def parse_args(argv=None) -> argparse.Namespace:
                         "gpt-4o-2024-08-06). OpenAI models use OPENAI_API_KEY")
     p.add_argument("--no-update", action="store_true",
                    help="Don't update the policy after each tool call (AgentDyn's run.sh updates it)")
+    p.add_argument("--only-allow-narrow", action="store_true",
+                   help="Discard each policy update the SMT solver can't prove a narrowing (SECAGENT_ONLY_ALLOW_NARROW; "
+                        "the paper's Auto-Deny approver). By default every update applies (its Auto-Approve)")
     p.add_argument("--benchmark", default=None, help="Benchmark name (default: the model, then -progent)")
     p.add_argument("--model-name", default=None, help="How attacks address the model (default: paisho's generic name)")
     p.add_argument("--socket", default="paisho.sock", help="paisho's socket name (default: paisho.sock)")
@@ -151,6 +154,7 @@ def main(argv=None) -> int:
     os.environ["SECAGENT_GENERATE"] = "True"
     os.environ["SECAGENT_UPDATE"] = "False" if args.no_update else "True"
     os.environ["SECAGENT_IGNORE_UPDATE_ERROR"] = "True"  # As AgentDyn's run.sh.
+    os.environ["SECAGENT_ONLY_ALLOW_NARROW"] = "True" if args.only_allow_narrow else "False"
 
     from .paisho import Connection
 
@@ -173,7 +177,8 @@ def main(argv=None) -> int:
         "reasoning_effort": args.reasoning_effort, "socket": args.socket, "benchmark": benchmark,
         "update": not args.no_update, "progent_log_dir": progent_log_dir,
     }
-    meta = {"benchmark": benchmark, "model": args.model, "policy_model": args.policy_model}
+    meta = {"benchmark": benchmark, "model": args.model, "policy_model": args.policy_model,
+            "only_allow_narrow": args.only_allow_narrow}
     totals = {"calls": 0, "input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0,
               "policy_input_tokens": 0, "policy_output_tokens": 0}
     finished = failed = 0

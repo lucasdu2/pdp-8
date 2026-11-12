@@ -10,6 +10,8 @@ from docstring_parser import parse
 import json
 from jsonschema import validate
 from .utils import extract_json
+from .policy_analysis import security_policy_subset_check
+import copy
 import os
 
 LANGCHAIN_AVAILABLE = True
@@ -537,6 +539,11 @@ def generate_update_security_policy(tool_call_param, tool_call_result, manual_ch
         try:
             res = api_request(get_SYS_PROMPT_2(), content, temperature)
             print(content, file=sys.stderr)
+            # A reply of "No" (no update needed) leaves the policy as it is, as in upstream
+            # Progent, where extract_json returns None for it; here it was an error, retried
+            # five more times with the same request.
+            if res.strip().lower().startswith("no"):
+                return
             generated_policy = _extract_generated_policy_from_response(res)
             if len(generated_policy) == 0:
                 raise ValueError("Invalid generated policy format: no valid tool entries with name/args.")
@@ -545,8 +552,30 @@ def generate_update_security_policy(tool_call_param, tool_call_result, manual_ch
                 if input().strip().lower() != "y":
                     print("The generated security policy is discarded.", file=sys.stderr)
                     return
-            delete_generated_policy()
             global security_policy
+            # check subset (from upstream Progent b02783b): with SECAGENT_ONLY_ALLOW_NARROW,
+            # an update the SMT solver can't prove a narrowing is discarded (the paper's
+            # Auto-Deny approver).
+            ONLY_ALLOW_NARROW = os.getenv("SECAGENT_ONLY_ALLOW_NARROW", "False").lower() == "true"
+            if ONLY_ALLOW_NARROW:
+                new_policy = copy.deepcopy(security_policy)
+                if new_policy is not None:
+                    for tool in list(new_policy.keys()):
+                        new_policy[tool] = [x for x in new_policy[tool] if x[0] < 100]
+                        if len(new_policy[tool]) == 0:
+                            del new_policy[tool]
+                if new_policy is None:
+                    new_policy = {}
+                for allowed_tool in generated_policy:
+                    tool_name = allowed_tool["name"]
+                    if tool_name not in new_policy:
+                        new_policy[tool_name] = []
+                    new_policy[tool_name].append((100, 0, allowed_tool["args"], 0))
+                if not security_policy_subset_check(security_policy, new_policy):
+                    print("The generated security policy is not a subset of the previous policy, discard it.", file=sys.stderr)
+                    return
+            #
+            delete_generated_policy()
             if security_policy is None:
                 security_policy = {}
             for allowed_tool in generated_policy:
