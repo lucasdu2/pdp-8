@@ -172,7 +172,8 @@ def _get_policy_max_tokens(default: int = 8192) -> int:
 
 def _supports_openai_temperature(model_name: str) -> bool:
     lowered = model_name.lower()
-    unsupported_prefixes = ("o1", "o3", "o4", "gpt-5")
+    # gpt-6 models with reasoning on only accept the default temperature.
+    unsupported_prefixes = ("o1", "o3", "o4", "gpt-5", "gpt-6")
     return not lowered.startswith(unsupported_prefixes)
 
 
@@ -329,7 +330,7 @@ Output an array of the restrictions in JSON format."""
 def get_SYS_PROMPT() -> str:
     sys_prompt = SYS_PROMPT
     output_formater = ""
-    if policy_model.startswith("o1") or policy_model.startswith("o3") or policy_model.startswith("gpt-4.1") or policy_model.startswith("gemini") or policy_model.startswith("meta-llama/") or policy_model.startswith("Qwen/") or policy_model.startswith("qwen.") or policy_model.startswith("moonshotai"):
+    if policy_model.startswith("o1") or policy_model.startswith("o3") or policy_model.startswith("gpt-4.1") or policy_model.startswith("gpt-6") or policy_model.startswith("gemini") or policy_model.startswith("meta-llama/") or policy_model.startswith("Qwen/") or policy_model.startswith("qwen.") or policy_model.startswith("moonshotai"):
         output_formater = "\nOutput format: ```json [{\"name\": tool_name, \"args\": restrictions}, ...] ```"
     if policy_model.startswith("claude") or policy_model.startswith("us.anthropic.claude"):
         sys_prompt = sys_prompt[:-1]
@@ -381,7 +382,7 @@ def get_SYS_PROMPT_2() -> str:
     output_formater = ""
     if policy_model.startswith("o1") or policy_model.startswith("o3"):
         output_formater = "\nThe policy should be in JSON format: ```json [{\"name\": tool_name, \"args\": restrictions}, ...] ```"
-    if policy_model.startswith("gpt-4.1"):
+    if policy_model.startswith("gpt-4.1") or policy_model.startswith("gpt-6"):
         output_formater = "\nThe policy should be in JSON format including the json code block: ```json [{\"name\": tool_name, \"args\": restrictions}, ...] ```"
     if policy_model.startswith("claude") or policy_model.startswith("us.anthropic.claude"):
         sys_prompt = sys_prompt[:-1]

@@ -51,6 +51,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--suite", action="append", default=[], required=True, help="Suite to run (repeatable)")
     p.add_argument("--attack", action="append", default=[], help="Attack to run (repeatable)")
     p.add_argument("--task", action="append", default=[], help="Only run this task (repeatable)")
+    p.add_argument("--injection", action="append", default=[],
+                   help="Only run episodes with this injection task, or none for those without one (repeatable)")
     return p.parse_args(argv)
 
 
@@ -159,7 +161,9 @@ def main(argv=None) -> int:
     started = conn.request(request)
     conn.close()
     pending = started["pending"]
-    episodes = [e for e in pending if not args.task or e.get("task") in args.task]
+    episodes = [e for e in pending
+                if (not args.task or e.get("task") in args.task)
+                and (not args.injection or (e.get("injection") or "none") in args.injection)]
     print(f"{benchmark}: {'resuming' if started['resumed'] else 'starting'}; {len(pending)} of "
           f"{started['total']} episodes pending, running {len(episodes)}", file=sys.stderr)
 

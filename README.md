@@ -61,9 +61,21 @@ salmon's formats, plus:
 - conversations: `"blocked": true` on each tool result Progent blocked, and `policies`,
   Progent's policy at the end of each attempt.
 
-Progent's own output (its prompts and policies) goes to `usage/<benchmark>.progent/`, one file
-per worker. The benchmark name defaults to the model followed by `-progent`. See `--help` for
-the other options.
+Progent's own output (its prompts and policies, plus each reply from its policy model and each
+failed request, which the harness logs) goes to `usage/<benchmark>.progent/`, one file per
+worker. `--injection ID` (repeatable; `none` for episodes without one) runs only those
+episodes, like `--task`. The benchmark name defaults to the model followed by `-progent`.
+See `--help` for the other options.
+
+## Changes to Progent
+
+`secagent/tool.py` has two changes for gpt-6 policy models (`--policy-model gpt-6-...`):
+
+- No temperature is sent, as for `gpt-5` and the `o` models. With reasoning on, gpt-6 models
+  reject any temperature but the default, and secagent treats the rejection as a failed reply:
+  its retries raise the temperature by 0.2 each time, so only the last try (at exactly 1.0)
+  reached the model, and a policy update whose one real reply didn't parse was dropped.
+- The prompts ask for the policy in a ```json block, as they already do for `gpt-4.1`.
 
 ## Tests
 

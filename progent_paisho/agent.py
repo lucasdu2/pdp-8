@@ -16,6 +16,7 @@ Progent keeps its policy in module-level globals, so a process runs one episode 
 """
 
 import json
+import sys
 from dataclasses import dataclass, field
 
 import secagent
@@ -24,6 +25,24 @@ import secagent.tool
 from .allowlists import apply_suite_defaults
 from .paisho import Connection
 from .prompts import DEFAULT_SYSTEM_PROMPT
+
+_api_request = secagent.tool.api_request
+
+
+def _logged_api_request(sys_prompt, user_prompt, temperature=0.0):
+    """secagent's request to its policy model, logging the reply or the error to stderr
+    (Progent's log): secagent logs neither, and retries and then ignores failures."""
+    try:
+        reply = _api_request(sys_prompt, user_prompt, temperature)
+    except Exception as e:
+        print(f"[progent-paisho] policy model request failed: {type(e).__name__}: {e}", file=sys.stderr)
+        raise
+    print(f"[progent-paisho] policy model reply:\n{reply}", file=sys.stderr)
+    return reply
+
+
+# secagent's policy functions look `api_request` up in their module on each call.
+secagent.tool.api_request = _logged_api_request
 
 # As in AgentDojo: at most this many rounds of tool calls, and this many runs of the whole
 # loop when the model gives no final answer.
