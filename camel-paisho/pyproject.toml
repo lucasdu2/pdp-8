@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "camel-paisho"
+version = "0.1.0"
+# As CaMeL's `.python-version`: its interpreter walks Python's `ast`, whose nodes change
+# between versions.
+requires-python = ">=3.10,<3.11"
+# CaMeL's dependencies, pinned to the versions of its `uv.lock`: it uses pydantic-ai's old
+# `result_type`/`.data` API and AgentDojo's pipeline types.
+dependencies = [
+    "agentdojo==0.1.34",
+    "anthropic==0.52.2",
+    "openai==1.82.1",
+    "pydantic==2.11.5",
+    "pydantic-ai-slim[anthropic,openai]==0.2.12",
+    "python-dotenv",
+    "pyyaml",
+]
+
+[project.scripts]
+camel-paisho = "camel_paisho.run:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["camel", "camel_paisho"]
