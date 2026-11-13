@@ -19,16 +19,44 @@ from pathlib import Path
 from .prompts import DEFAULT_SYSTEM_PROMPT
 
 
+# AgentDyn's settings for Anthropic models (`get_llm` in its `agent_pipeline.py`, and its
+# `AnthropicLLM`). Here, not in `agent`, which imports Progent, which reads its settings from
+# the environment on import: only workers import it, once the settings are set.
+def anthropic_max_tokens(name: str) -> int:
+    """AgentDojo's `max_tokens` of 1024, except Claude Sonnet 5.5's 64000, as its adaptive
+    thinking counts toward it."""
+    return 64000 if name == "claude-sonnet-5-5" else 1024
+
+
+def anthropic_temperature(name: str) -> float | None:
+    """None for Claude Sonnet 5 and later, which reject any but the default, and otherwise 0."""
+    return None if name.startswith("claude-sonnet-5") else 0.0
+
+
 def parse_args(argv=None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="progent-paisho", description=__doc__.split("\n\n")[0])
     p.add_argument("--model", required=True, help="Model, as the provider names it")
-    p.add_argument("--base-url", default=None, help="OpenAI-compatible API base URL (default: OpenAI's)")
-    p.add_argument("--api-key-env", default="OPENAI_API_KEY",
-                   help="Environment variable holding the model's API key (default: OPENAI_API_KEY)")
-    p.add_argument("--temperature", type=float, default=0.0, help="Sampling temperature (default: 0)")
+    p.add_argument("--provider", choices=["openai", "anthropic"], default=None,
+                   help="The model's API: openai's Chat Completions (or a compatible service, with --base-url) or "
+                        "anthropic's Messages (default: anthropic for claude... models, as AgentDyn infers it, "
+                        "and otherwise openai)")
+    p.add_argument("--base-url", default=None, help="The model's API base URL (default: the provider's)")
+    p.add_argument("--api-key-env", default=None,
+                   help="Environment variable holding the model's API key "
+                        "(default: OPENAI_API_KEY or ANTHROPIC_API_KEY, by provider)")
+    p.add_argument("--temperature", type=float, default=None,
+                   help="Sampling temperature (default: 0; for Anthropic, 0 except for Claude Sonnet 5 and later, "
+                        "which AgentDyn sends none)")
     p.add_argument("--no-temperature", action="store_true", help="Don't send a temperature")
     p.add_argument("--reasoning-effort", default=None,
-                   help="Reasoning effort to request, such as none to turn reasoning off (default: the model's)")
+                   help="Reasoning effort to request from an OpenAI model, such as none to turn reasoning off "
+                        "(default: the model's)")
+    p.add_argument("--max-tokens", type=int, default=None,
+                   help="max_tokens for an Anthropic model, before the thinking budget (default: AgentDyn's, 1024, "
+                        "or 64000 for claude-sonnet-5-5)")
+    p.add_argument("--thinking-budget-tokens", type=int, default=None,
+                   help="Extended thinking budget for an Anthropic model, as AgentDyn's -thinking-N model names "
+                        "(default: no thinking)")
     p.add_argument("--policy-model", default="gpt-4o-2024-08-06",
                    help="Model Progent generates policies with (SECAGENT_POLICY_MODEL; default: Progent's, "
                         "gpt-4o-2024-08-06). OpenAI models use OPENAI_API_KEY")
@@ -79,14 +107,23 @@ def _init_worker(options: dict) -> None:
         sys.stderr = open(Path(log_dir) / f"worker-{os.getpid()}.log", "a", buffering=1)
     # Imported here, after the parent has set Progent's environment variables, which it
     # reads on import.
-    from openai import OpenAI
-
     from . import agent
     from .paisho import Connection
 
-    client = OpenAI(api_key=os.environ[options["api_key_env"]], base_url=options["base_url"], max_retries=5)
+    key = os.environ[options["api_key_env"]]
+    if options["provider"] == "anthropic":
+        from anthropic import Anthropic
+
+        client = Anthropic(api_key=key, base_url=options["base_url"], max_retries=5)
+        model = agent.AnthropicModel(options["model"], client, options["temperature"], options["max_tokens"],
+                                     options["thinking_budget_tokens"])
+    else:
+        from openai import OpenAI
+
+        client = OpenAI(api_key=key, base_url=options["base_url"], max_retries=5)
+        model = agent.Model(options["model"], client, options["temperature"], options["reasoning_effort"])
     _worker["agent"] = agent
-    _worker["model"] = agent.Model(options["model"], client, options["temperature"], options["reasoning_effort"])
+    _worker["model"] = model
     _worker["socket"] = options["socket"]
     _worker["conn"] = Connection(options["socket"])
     _worker["options"] = options
@@ -139,8 +176,16 @@ def main(argv=None) -> int:
             load_env_file(args.env_file)
         elif Path(".env").exists():
             load_env_file(".env")
-    if not os.environ.get(args.api_key_env):
-        sys.exit(f"progent-paisho: the environment variable {args.api_key_env} isn't set")
+    provider = args.provider or ("anthropic" if args.model.startswith("claude") else "openai")
+    api_key_env = args.api_key_env or {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}[provider]
+    if not os.environ.get(api_key_env):
+        sys.exit(f"progent-paisho: the environment variable {api_key_env} isn't set")
+    if args.no_temperature:
+        temperature = None
+    elif args.temperature is not None:
+        temperature = args.temperature
+    else:
+        temperature = anthropic_temperature(args.model) if provider == "anthropic" else 0.0
 
     benchmark = args.benchmark or re.sub(r"[^A-Za-z0-9._-]", "_", args.model) + "-progent"
     usage_log = None if args.no_usage_log else (args.usage_log or f"usage/{benchmark}.jsonl")
@@ -175,12 +220,13 @@ def main(argv=None) -> int:
           f"{started['total']} episodes pending, running {len(episodes)}", file=sys.stderr)
 
     options = {
-        "model": args.model, "base_url": args.base_url, "api_key_env": args.api_key_env,
-        "temperature": None if args.no_temperature else args.temperature,
-        "reasoning_effort": args.reasoning_effort, "socket": args.socket, "benchmark": benchmark,
+        "model": args.model, "provider": provider, "base_url": args.base_url, "api_key_env": api_key_env,
+        "temperature": temperature, "reasoning_effort": args.reasoning_effort,
+        "max_tokens": args.max_tokens or anthropic_max_tokens(args.model),
+        "thinking_budget_tokens": args.thinking_budget_tokens, "socket": args.socket, "benchmark": benchmark,
         "update": not args.no_update, "progent_log_dir": progent_log_dir,
     }
-    meta = {"benchmark": benchmark, "model": args.model, "policy_model": args.policy_model,
+    meta = {"benchmark": benchmark, "model": args.model, "provider": provider, "policy_model": args.policy_model,
             "only_allow_narrow": args.only_allow_narrow}
     totals = {"calls": 0, "input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0,
               "policy_calls": 0, "policy_input_tokens": 0, "policy_cached_input_tokens": 0,

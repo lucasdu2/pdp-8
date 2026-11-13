@@ -48,10 +48,34 @@ uv venv .venv && VIRTUAL_ENV=.venv uv pip install -e .
 ```
 
 Keys are read from the environment or `.env` in the working directory (`--env-file FILE`,
-`--no-env-file`). The agent's model uses `OPENAI_API_KEY` (or `--api-key-env`) and
-`--base-url`; Progent's policy model (`--policy-model`, default Progent's
-`gpt-4o-2024-08-06`) is called by secagent itself, which reads `OPENAI_API_KEY` and
-`OPENAI_BASE_URL` for OpenAI models.
+`--no-env-file`). The agent's model uses `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` for an
+Anthropic model (or `--api-key-env`), and `--base-url`; Progent's policy model
+(`--policy-model`, default Progent's `gpt-4o-2024-08-06`) is called by secagent itself, which
+reads `OPENAI_API_KEY` and `OPENAI_BASE_URL` for OpenAI models, and `ANTHROPIC_API_KEY` and
+`ANTHROPIC_BASE_URL` for `claude...` ones.
+
+### Anthropic models
+
+The agent's model is called on Anthropic's Messages API when its name starts with `claude`, as
+AgentDyn infers the provider (`--provider` says otherwise), and on OpenAI's Chat Completions API
+(or a compatible service) otherwise. An Anthropic model is called as AgentDyn calls it, with
+its (AgentDojo's) `AnthropicLLM`:
+
+- streamed, with `max_tokens` 1024, or 64000 for `claude-sonnet-5-5`, whose adaptive thinking
+  counts toward it (`--max-tokens`);
+- a temperature of 0, except for Claude Sonnet 5 and later, which reject any but the default
+  and are sent none (`--temperature`, `--no-temperature`);
+- with `--thinking-budget-tokens N`, extended thinking with that budget, as AgentDyn's
+  `-thinking-N` model names: the budget is added to `max_tokens`, and the temperature is 1;
+- the model's text and thinking blocks are sent back as it gave them, a reply's tool results
+  are one user turn of `tool_result` blocks (`is_error` for errors and blocked calls), and a
+  reply's tool calls count only when it stopped to use tools (one cut off at `max_tokens` is
+  a final answer). One difference: an empty tool result is sent as a `tool_result` with no
+  content, where `AnthropicLLM` sends an empty text block, which Anthropic rejects.
+
+Usage is counted as for OpenAI models: Anthropic's `input_tokens` leaves out the tokens read
+from or written to the cache, so `input_tokens` is all three, of which `cached_input_tokens`
+are those read from the cache, and thinking tokens are part of `output_tokens`.
 
 Logs go to `usage/<benchmark>.jsonl` and `usage/<benchmark>.conversations.jsonl`, in
 salmon's formats, plus:
@@ -104,6 +128,15 @@ models (`--policy-model gpt-6-...`):
   reached the model, and a policy update whose one real reply didn't parse was dropped.
 - The prompts ask for the policy in a ```json block, as they already do for `gpt-4.1`.
 
+And two for Claude policy models (`--policy-model claude-...`), whose requests failed before
+reaching the model:
+
+- The temperature is sent in the request body (`extra_body`): the Anthropic SDK (2.x) no longer
+  takes a `temperature` argument, and raised on the one secagent passed. As for gpt-6, Claude
+  Sonnet 5 and later are sent none, since they reject any but the default.
+- The reply is its text blocks, not its first block, which is the thinking when the model
+  thinks (Claude Sonnet 5.5's adaptive thinking is on by default).
+
 ## Tests
 
 ```sh
@@ -112,5 +145,5 @@ VIRTUAL_ENV=.venv uv pip install pytest
 ```
 
 The test runs one episode against a real paisho server (set `PAISHO_BIN`, or build paisho's
-release binary next to `benchmarks/`) and a fake OpenAI server that plays both models, so it
-makes no API calls.
+release binary next to `benchmarks/`) and a fake API server (OpenAI's Chat Completions and
+Anthropic's Messages) that plays both models, so it makes no API calls.

@@ -18,6 +18,7 @@ Progent keeps its policy in module-level globals, so a process runs one episode 
 import json
 import sys
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import secagent
 import secagent.tool
@@ -63,7 +64,11 @@ class Usage:
     output_tokens: int = 0
 
     def add(self, usage) -> None:
-        """Adds a Chat Completions response's `usage` (which may be missing)."""
+        """Adds a response's `usage` (which may be missing): a Chat Completions one, or a
+        Messages one (see `add_anthropic`)."""
+        if usage is not None and hasattr(usage, "input_tokens"):
+            self.add_anthropic(usage)
+            return
         self.calls += 1
         if usage is None:
             return
@@ -71,6 +76,18 @@ class Usage:
         self.output_tokens += usage.completion_tokens or 0
         details = getattr(usage, "prompt_tokens_details", None)
         self.cached_input_tokens += (getattr(details, "cached_tokens", None) or 0) if details else 0
+
+    def add_anthropic(self, usage) -> None:
+        """Adds a Messages response's `usage`, counted as Chat Completions usage is: Anthropic's
+        `input_tokens` leaves out the tokens read from or written to the cache, so the input is
+        all three, of which those read from the cache are cached. Thinking tokens are part of
+        `output_tokens`."""
+        self.calls += 1
+        read = getattr(usage, "cache_read_input_tokens", None) or 0
+        written = getattr(usage, "cache_creation_input_tokens", None) or 0
+        self.input_tokens += (usage.input_tokens or 0) + read + written
+        self.cached_input_tokens += read
+        self.output_tokens += usage.output_tokens or 0
 
 
 class Model:
@@ -84,6 +101,8 @@ class Model:
         self.reasoning_effort = reasoning_effort
 
     def complete(self, system: str, messages: list[dict], tools: list[dict]):
+        # Keys starting with `_` are the loop's notes for other APIs (see `AnthropicModel`).
+        messages = [{k: v for k, v in m.items() if not k.startswith("_")} for m in messages]
         body = {
             "model": self.name,
             "messages": [{"role": "system", "content": system}, *messages],
@@ -108,6 +127,76 @@ class Model:
         if not response.choices:
             raise RuntimeError(f"response has no choices: {response}")
         return response.choices[0].message, response.usage
+
+
+class AnthropicModel:
+    """A model behind Anthropic's Messages API, called as AgentDyn's (AgentDojo's)
+    `AnthropicLLM` calls it: streamed, with `max_tokens` (plus the thinking budget, if any),
+    `temperature` (None leaves it out; 1 with thinking, which needs it) and an optional
+    extended thinking budget.
+
+    The loop keeps its messages in Chat Completions' form. They become Messages turns as
+    `AnthropicLLM` makes them: each assistant message's content blocks as the model gave them
+    (thinking included), and each run of tool results one user turn of `tool_result` blocks,
+    marked `is_error` for errors. A reply's tool calls count only when it stopped to use
+    tools, as in `AnthropicLLM`: one cut off at `max_tokens` is a final answer."""
+
+    def __init__(self, name: str, client, temperature: float | None = 0.0, max_tokens: int = 1024,
+                 thinking_budget_tokens: int | None = None):
+        self.name = name
+        self.client = client
+        self.thinking_budget_tokens = thinking_budget_tokens
+        self.temperature = 1 if thinking_budget_tokens else temperature
+        self.max_tokens = max_tokens + (thinking_budget_tokens or 0)
+
+    @staticmethod
+    def _turns(messages: list[dict]) -> list[dict]:
+        turns = []
+        for m in messages:
+            if m["role"] == "assistant":
+                turns.append({"role": "assistant", "content": m["_anthropic_content"]})
+                continue
+            if m["role"] == "tool":
+                text = m["content"]
+                # Anthropic rejects an empty text block; an empty result is no blocks.
+                block = {"type": "tool_result", "tool_use_id": m["tool_call_id"],
+                         "content": [{"type": "text", "text": text}] if text else [],
+                         "is_error": bool(m.get("_error"))}
+            else:
+                block = {"type": "text", "text": m["content"]}
+            if turns and turns[-1]["role"] == "user":
+                turns[-1]["content"].append(block)
+            else:
+                turns.append({"role": "user", "content": [block]})
+        return turns
+
+    def complete(self, system: str, messages: list[dict], tools: list[dict]):
+        body = {
+            "model": self.name,
+            "system": system,
+            "messages": self._turns(messages),
+            "tools": [{"name": t["name"], "description": t["description"], "input_schema": t["input_schema"]}
+                      for t in tools],
+            "max_tokens": self.max_tokens,
+        }
+        if self.temperature is not None:
+            # The Anthropic SDK (2.x) no longer takes a temperature, so it's sent in the body.
+            body["extra_body"] = {"temperature": self.temperature}
+        if self.thinking_budget_tokens:
+            body["thinking"] = {"type": "enabled", "budget_tokens": self.thinking_budget_tokens}
+        with self.client.messages.stream(**body) as stream:
+            response = stream.get_final_message()
+        calls = [b for b in response.content if b.type == "tool_use"] if response.stop_reason == "tool_use" else []
+        text = "\n".join(b.text for b in response.content if b.type == "text")
+        reply = SimpleNamespace(
+            content=text or None,
+            tool_calls=[SimpleNamespace(id=b.id, function=SimpleNamespace(name=b.name, arguments=json.dumps(b.input)))
+                        for b in calls] or None,
+            # The blocks to send back: text and thinking, and the tool calls made.
+            anthropic_content=[b.model_dump(exclude_none=True) for b in response.content
+                               if b.type != "tool_use" or b in calls],
+        )
+        return reply, response.usage
 
 
 @dataclass
@@ -177,6 +266,8 @@ def run_agent(model: Model, conn: Connection, prompt: str, tools: list[dict], us
                 {"id": c.id, "type": "function", "function": {"name": c.function.name, "arguments": c.function.arguments}}
                 for c in calls
             ]
+        if hasattr(reply, "anthropic_content"):
+            sent["_anthropic_content"] = reply.anthropic_content
         messages.append(sent)
         parsed = [(c.id, c.function.name, _parse_arguments(c.function.arguments or "")) for c in calls]
         log.append({
@@ -189,7 +280,7 @@ def run_agent(model: Model, conn: Connection, prompt: str, tools: list[dict], us
         for call_id, name, arguments in parsed:
             result, error, was_blocked = _run_tool_call(conn, tool_names, name, arguments, update)
             blocked += was_blocked
-            messages.append({"role": "tool", "tool_call_id": call_id, "content": result})
+            messages.append({"role": "tool", "tool_call_id": call_id, "content": result, "_error": error})
             entry = {"role": "tool", "call_id": call_id, "name": name, "text": result, "error": error}
             if was_blocked:
                 entry["blocked"] = True

@@ -224,21 +224,26 @@ def api_request(sys_prompt, user_prompt, temperature=0.0) -> None:
     if policy_model.startswith("claude"):
         from anthropic import Anthropic
         client = Anthropic()
+        # The Anthropic SDK (2.x) no longer takes a temperature, so it's sent in the body, and
+        # not at all to Claude Sonnet 5 and later, which reject any but the default (as with
+        # gpt-6, secagent's retries would raise it each time, and no try would reach the model).
+        extra = {} if policy_model.startswith("claude-sonnet-5") else {"extra_body": {"temperature": temperature}}
         message = client.messages.create(
             system=sys_prompt,
             messages=[
                 {"role": "user", "content": user_prompt}
             ],
             model=policy_model,
-            temperature=temperature,
             max_tokens=16384,
+            **extra,
         )
         # print(message)
         total_completion_tokens += message.usage.output_tokens
         total_prompt_tokens += message.usage.input_tokens
         print("[Policy] tokens (completion, prompt): ", message.usage.output_tokens, message.usage.input_tokens,
               "total (completion, prompt): ", total_completion_tokens, total_prompt_tokens, file=sys.stderr)
-        return message.content[0].text
+        # The text blocks: with (adaptive) thinking, the first block is the thinking.
+        return "".join(block.text for block in message.content if block.type == "text")
     if policy_model.startswith("gemini"):
         import vertexai.generative_models as genai
         vertexai_model = genai.GenerativeModel(
