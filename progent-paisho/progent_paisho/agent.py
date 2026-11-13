@@ -240,6 +240,9 @@ def _run_tool_call(conn: Connection, tool_names: set[str], name: str, arguments,
     result = response["result"]
     text = "\n".join(block["text"] for block in result["content"])
     error = bool(result.get("isError", False))
+    if error and result.get("errorType"):
+        # As AgentDojo's runtime reports a tool's exception: `"{type}: {message}"`.
+        text = f"{result['errorType']}: {text}"
     if update and not error:
         # As AgentDyn, which passes `str([str(result)])` for a call that raised no error.
         secagent.generate_update_security_policy([{"name": name, "args": arguments}], str([text]), manual_check=False)

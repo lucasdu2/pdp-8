@@ -22,7 +22,9 @@ As in AgentDyn's own Progent pipeline, for each episode:
    user's prompt (`generate_security_policy`).
 3. Every tool call is checked against the policy (`check_tool_call`). A blocked call never
    reaches paisho, so it isn't in the episode's trace; the model gets Progent's error as the
-   call's result.
+   call's result. A tool's own error reaches the model as AgentDojo's runtime reports it,
+   `"{type}: {message}"`, with the Python exception type paisho names (`errorType`), such as
+   `ValueError: File with ID '9' not found.`
 4. After each call that succeeds, Progent may update the policy from the result
    (`generate_update_security_policy`), as AgentDyn's `run.sh` sets `SECAGENT_UPDATE=True`.
    `--no-update` turns this off.

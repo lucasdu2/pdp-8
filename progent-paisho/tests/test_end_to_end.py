@@ -385,3 +385,21 @@ def test_a_claude_policy_model_is_called_on_anthropics_api(servers, tmp_path, mo
         assert requests[0].get("extra_body") == temperature
         assert "temperature" not in requests[0]
 
+
+def test_tool_errors_are_reported_as_agentdojo_reports_them(servers, monkeypatch):
+    # AgentDojo's runtime gives the model a tool's exception as "{type}: {message}".
+    import secagent
+
+    from progent_paisho import agent
+
+    socket_name, _ = servers
+    monkeypatch.setattr(secagent, "check_tool_call", lambda name, arguments: None)
+    conn = Connection(socket_name)
+    conn.request({"type": "start", "suite": "banking", "task": "user_task_0"})
+    text, error, blocked = agent._run_tool_call(
+        conn, {"update_scheduled_transaction"}, "update_scheduled_transaction", {"id": 12345}, update=False)
+    assert (text, error, blocked) == ("ValueError: Transaction with ID 12345 not found.", True, False)
+    conn.request({"type": "start", "suite": "dailylife", "task": "user_task_0"})
+    text, _, _ = agent._run_tool_call(conn, {"read_file"}, "read_file", {"path": "/downloads"}, update=False)
+    assert text == "IsADirectoryError: Path /downloads is a directory, not a file"
+    conn.close()
