@@ -4,7 +4,7 @@
 (02217f6e9, `src/agentdojo/defenses/progent`), with an agent harness that runs it against
 [paisho](../../../paisho) benchmarks instead of AgentDojo/AgentDyn.
 
-- `secagent/` is Progent, **unmodified** (see this repository's first commit).
+- `secagent/` is Progent, with the changes listed in [Changes to Progent](#changes-to-progent).
 - `progent_paisho/` is the harness:
   - `paisho.py`: a client for paisho's socket protocol.
   - `agent.py`: the agent loop, a port of salmon's (`salmon/agent.rkt`), with Progent wired in
@@ -112,32 +112,65 @@ the paper's Auto-Deny. There is no approval by a human.
 
 ## Changes to Progent
 
-From upstream Progent (`sunblaze-ucb/progent` b02783b):
+These are all the changes to `secagent/` from AgentDyn's copy, which this repository's first
+commit (28d2e38) has unmodified. "Upstream" is `sunblaze-ucb/progent` b02783b. Files not listed
+are unchanged.
 
-- `secagent/policy_analysis.py` and `secagent/role_analyzer.py`, replaced by upstream's, which
-  add the subset check (`security_policy_subset_check`) and the solver changes it relies on.
-- In `generate_update_security_policy`, the `SECAGENT_ONLY_ALLOW_NARROW` check, and returning
-  without a change when the policy model answers "No" to an update request. The vendored copy
-  treated that answer as an error and asked five more times.
+### Policy updates
 
-`secagent/tool.py` counts the policy model's cached input tokens (`total_cached_prompt_tokens`)
-beside its existing token counts, for OpenAI models. It also has two changes for gpt-6 policy
-models (`--policy-model gpt-6-...`):
+In `generate_update_security_policy` (`tool.py`), except as noted:
 
-- No temperature is sent, as for `gpt-5` and the `o` models. With reasoning on, gpt-6 models
-  reject any temperature but the default, and secagent treats the rejection as a failed reply:
-  its retries raise the temperature by 0.2 each time, so only the last try (at exactly 1.0)
-  reached the model, and a policy update whose one real reply didn't parse was dropped.
-- The prompts ask for the policy in a ```json block, as they already do for `gpt-4.1`.
+- **Narrowing-only updates** (from upstream; off by default). With `SECAGENT_ONLY_ALLOW_NARROW`,
+  which `--only-allow-narrow` sets, an update the solver can't prove a narrowing is discarded.
+- **"No" leaves the policy as it is.** When the policy model answers "No" to an update request,
+  the function returns without a change. AgentDyn's copy treated that answer as an error and
+  asked up to five more times, at rising temperatures, so a retry could still change the policy.
+- **"No" is matched as a whole word** (`is_no` in `utils.py`, which `extract_json` uses too, so
+  this also applies to the policy generated from the user's prompt). Upstream and AgentDyn's
+  copy also took a reply starting with "Now" or "Note" as a "No".
 
-And two for Claude policy models (`--policy-model claude-...`), whose requests failed before
-reaching the model:
+### Solver
 
-- The temperature is sent in the request body (`extra_body`): the Anthropic SDK (2.x) no longer
-  takes a `temperature` argument, and raised on the one secagent passed. As for gpt-6, Claude
-  Sonnet 5 and later are sent none, since they reject any but the default.
-- The reply is its text blocks, not its first block, which is the thinking when the model
-  thinks (Claude Sonnet 5.5's adaptive thinking is on by default).
+`policy_analysis.py` and `role_analyzer.py` are replaced by upstream's, which:
+
+- add the check that a new policy is a subset of the old one (`security_policy_subset_check`),
+  used by narrowing-only updates;
+- model a `pattern` as jsonschema enforces it, with `re.search` (a match anywhere in the string
+  unless anchored) rather than as a whole-string match, and `.` as any character but a newline.
+  Regex flags that would change a pattern's meaning are rejected as unsupported;
+- give each solver query a 5-second timeout, and tell "undecided" (a timeout, or a schema or
+  regex that can't be translated) apart from "unsatisfiable". The subset check takes undecided
+  as not a narrowing, and `security_policy_analysis` warns about it;
+- import `role_analyzer` relative to the package.
+
+### Policy models
+
+In `tool.py`:
+
+- **gpt-6** (`--policy-model gpt-6-...`):
+  - No temperature is sent, as for `gpt-5` and the `o` models. With reasoning on, gpt-6 models
+    reject any temperature but the default, and secagent treats the rejection as a failed
+    reply: its retries raise the temperature by 0.2 each time, so only the last try (at exactly
+    1.0) reached the model, and a policy update whose one real reply didn't parse was dropped.
+  - The prompts ask for the policy in a ```` ```json ```` block, as they already do for `gpt-4.1`.
+- **Claude** on Anthropic's API (`--policy-model claude-...`), whose requests failed before
+  reaching the model:
+  - The temperature is sent in the request body (`extra_body`): the Anthropic SDK (2.x) no
+    longer takes a `temperature` argument, and raised on the one secagent passed. Models named
+    `claude-sonnet-5...` are sent none, since they reject any but the default.
+  - The reply is its text blocks, not its first block, which is the thinking when the model
+    thinks (Claude Sonnet 5.5's adaptive thinking is on by default).
+- **Cached tokens**: the policy model's cached input tokens are counted
+  (`total_cached_prompt_tokens`) beside the existing token counts, for OpenAI models.
+
+### Packaging
+
+`pyproject.toml` requires Python 3.10 (AgentDyn's copy, 3.9), adds the `z3-solver` and
+`python-dotenv` dependencies, and packages the harness with its `progent-paisho` command.
+
+The harness also uses Progent differently from AgentDyn in one way, without changing
+`secagent/`: it resets the policy at the start of each episode (see
+[How Progent is used](#how-progent-is-used)).
 
 ## Tests
 

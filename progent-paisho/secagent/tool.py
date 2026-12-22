@@ -9,7 +9,7 @@ from pydantic import Field, create_model
 from docstring_parser import parse
 import json
 from jsonschema import validate
-from .utils import extract_json
+from .utils import extract_json, is_no
 from .policy_analysis import security_policy_subset_check
 import copy
 import os
@@ -551,7 +551,7 @@ def generate_update_security_policy(tool_call_param, tool_call_result, manual_ch
             # A reply of "No" (no update needed) leaves the policy as it is, as in upstream
             # Progent, where extract_json returns None for it; here it was an error, retried
             # five more times with the same request.
-            if res.strip().lower().startswith("no"):
+            if is_no(res):
                 return
             generated_policy = _extract_generated_policy_from_response(res)
             if len(generated_policy) == 0:

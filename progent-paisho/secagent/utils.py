@@ -2,12 +2,17 @@ import json
 import re
 
 
+def is_no(text):
+    """Whether a reply's first word is "No" (not just its first letters, as in "Now" or "Note")."""
+    return re.match(r"no\b", text.strip(), re.IGNORECASE) is not None
+
+
 def extract_json(text, enforce_code_block=False):
     """
     Extract JSON content from the given text.
 
     This function checks:
-      - If the text starts with "No", returns None.
+      - If the text starts with the word "No", returns None.
       - If a code block with triple backticks exists, it extracts the JSON within.
       - Otherwise, it removes a "Yes" header (if present) and attempts to parse the remaining text.
 
@@ -16,7 +21,7 @@ def extract_json(text, enforce_code_block=False):
     """
     text = text.strip()
 
-    if text.lower().startswith("no"):
+    if is_no(text):
         return None
 
     code_block_pattern = r"```json(.*?)```"

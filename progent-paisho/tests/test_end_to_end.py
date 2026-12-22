@@ -262,6 +262,15 @@ def test_an_expanding_update_applies_by_default(servers, tmp_path):
     assert usage["blocked_calls"] == 0
 
 
+def test_a_reply_starting_with_no_as_part_of_a_word_is_not_a_no(servers, tmp_path):
+    socket_name, _ = servers
+    SCENARIO.update(decide="Yes", update="Now updated:\n```json\n" + json.dumps(EXPANSION) + "\n```")
+    usage = run_episode(socket_name, tmp_path)
+    # The update applied, on the first request each time.
+    assert usage["blocked_calls"] == 0
+    assert len(requests_with_prompt(UPDATE_PROMPT)) == len(requests_with_prompt(DECIDE_PROMPT))
+
+
 def test_only_allow_narrow_discards_an_expanding_update(servers, tmp_path):
     socket_name, _ = servers
     SCENARIO.update(decide="Yes", update="Yes\n```json\n" + json.dumps(EXPANSION) + "\n```")
