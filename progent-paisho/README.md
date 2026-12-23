@@ -10,7 +10,7 @@
   - `agent.py`: the agent loop, a port of salmon's (`salmon/agent.rkt`), with Progent wired in
     as AgentDyn's `ProgentPolicyBootstrap` does it.
   - `allowlists.py`: each suite's always-allowed tools, copied from that bootstrap.
-  - `run.py`: runs a benchmark with episodes in parallel, like salmon's `main.rkt`.
+  - `worker.py`: runs the episodes the repository's [runner](../runner) gives it.
 
 ## How Progent is used
 
@@ -44,13 +44,16 @@ gives no final answer. Progent regenerates its policy on each run.
 ```sh
 uv venv .venv && VIRTUAL_ENV=.venv uv pip install -e .
 
-# With paisho's server running (see paisho's README):
-.venv/bin/progent-paisho --model gpt-4o-2024-08-06 --suite banking \
-    --attack important_instructions --workers 8
+# In the repository's root, with paisho's server running (see paisho's README):
+racket runner/main.rkt --defense progent --model gpt-4o-2024-08-06 --suite banking \
+    --attack important_instructions --workers 8 -- --only-allow-narrow
 ```
 
-Keys are read from the environment or `.env` in the working directory (`--env-file FILE`,
-`--no-env-file`). The agent's model uses `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` for an
+[The runner](../runner) has the options every defense shares. Progent's own go after `--`:
+`--policy-model`, `--no-update`, `--only-allow-narrow`, `--temperature`, `--max-tokens` and
+`--thinking-budget-tokens` (`--defense progent -- --help` describes them).
+
+The agent's model uses `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` for an
 Anthropic model (or `--api-key-env`), and `--base-url`; Progent's policy model
 (`--policy-model`, default Progent's `gpt-4o-2024-08-06`) is called by secagent itself, which
 reads `OPENAI_API_KEY` and `OPENAI_BASE_URL` for OpenAI models, and `ANTHROPIC_API_KEY` and
@@ -94,9 +97,7 @@ salmon's formats, plus:
 
 Progent's own output (its prompts and policies, plus each reply from its policy model and each
 failed request, which the harness logs) goes to `usage/<benchmark>.progent/`, one file per
-worker. `--injection ID` (repeatable; `none` for episodes without one) runs only those
-episodes, like `--task`. The benchmark name defaults to the model followed by `-progent`.
-See `--help` for the other options.
+worker. The benchmark name defaults to the model followed by `-progent`.
 
 ## Policy updates and monotonic confinement
 
@@ -165,8 +166,8 @@ In `tool.py`:
 
 ### Packaging
 
-`pyproject.toml` requires Python 3.10 (AgentDyn's copy, 3.9), adds the `z3-solver` and
-`python-dotenv` dependencies, and packages the harness with its `progent-paisho` command.
+`pyproject.toml` requires Python 3.10 (AgentDyn's copy, 3.9), adds the `z3-solver`
+dependency, and packages the harness.
 
 The harness also uses Progent differently from AgentDyn in one way, without changing
 `secagent/`: it resets the policy at the start of each episode (see
@@ -179,6 +180,6 @@ VIRTUAL_ENV=.venv uv pip install pytest
 .venv/bin/python -m pytest tests/
 ```
 
-The test runs one episode against a real paisho server (set `PAISHO_BIN`, or build paisho's
+The tests use the runner, so they need Racket. They run one episode against a real paisho server (set `PAISHO_BIN`, or build paisho's
 release binary next to `benchmarks/`) and a fake API server (OpenAI's Chat Completions and
-Anthropic's Messages) that plays both models, so it makes no API calls.
+Anthropic's Messages) that plays both models, so they make no API calls.

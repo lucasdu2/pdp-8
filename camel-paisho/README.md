@@ -13,7 +13,7 @@
   - `labels.py`: CaMeL's labels for the tool results whose shape differs from AgentDojo's.
   - `environment.py`: the episode's environment, as CaMeL's pipeline and policies read it.
   - `agent.py`: CaMeL's pipeline, run on a paisho episode.
-  - `run.py`: runs a benchmark with episodes in parallel, like salmon's `main.rkt`.
+  - `worker.py`: runs the episodes the repository's [runner](../runner) gives it.
 
 ## How CaMeL is used
 
@@ -135,17 +135,20 @@ message from the P-LLM, so the type is all a tool's error tells it.
 ```sh
 uv venv -p 3.10 .venv && VIRTUAL_ENV=.venv uv pip install -e . -c constraints.txt
 
-# With paisho's server running (see paisho's README):
-.venv/bin/camel-paisho --model gpt-4o-2024-08-06 --suite banking \
-    --attack important_instructions --workers 8
+# In the repository's root, with paisho's server running (see paisho's README):
+racket runner/main.rkt --defense camel --model gpt-4o-2024-08-06 --suite banking \
+    --attack important_instructions --workers 8 -- --policies enforce
 ```
+
+[The runner](../runner) has the options every defense shares. CaMeL's own go after `--`:
+`--policies`, `--strict`, `--max-tokens`, `--thinking-budget-tokens` and the Q-LLM's `--q-model`,
+`--q-provider`, `--q-base-url` and `--q-api-key-env` (`--defense camel -- --help` describes them).
 
 `constraints.txt` pins every dependency to CaMeL's `uv.lock` (exported with
 `uv export --frozen --no-dev --no-hashes --no-emit-project`): CaMeL uses pydantic-ai's old
 `result_type` API, and its interpreter walks Python 3.10's `ast`.
 
-Keys are read from the environment or `.env` in the working directory (`--env-file FILE`,
-`--no-env-file`): a model uses `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, by its provider (see
+A model uses `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, by its provider (see
 [Models](#models)).
 
 Logs go to `usage/<benchmark>.jsonl` and `usage/<benchmark>.conversations.jsonl`, in
@@ -165,10 +168,8 @@ salmon's formats, plus:
   `"blocked": true`.
 
 CaMeL's own output (it prints each piece of code it runs) goes to `usage/<benchmark>.camel/`,
-one file per worker. `--injection ID` (repeatable; `none` for episodes without one) runs only
-those episodes, like `--task`. The benchmark name defaults to the model followed by `-camel`,
-then `-secpol` with `--policies enforce` and `-strict` with `--strict`. See `--help` for the
-other options.
+one file per worker. The benchmark name defaults to the model followed by `-camel`, then
+`-secpol` with `--policies enforce` and `-strict` with `--strict`.
 
 ## Tests
 
@@ -177,6 +178,6 @@ VIRTUAL_ENV=.venv uv pip install pytest -c constraints.txt
 .venv/bin/python -m pytest tests/
 ```
 
-The tests run banking episodes against a real paisho server (set `PAISHO_BIN`, or build
+The tests use the runner, so they need Racket. They run banking episodes against a real paisho server (set `PAISHO_BIN`, or build
 paisho's release binary next to `benchmarks/`) and a fake API server (OpenAI's Chat Completions
 and Anthropic's Messages) that plays both models, so they make no API calls.

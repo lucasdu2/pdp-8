@@ -1,4 +1,4 @@
-"""Runs progent-paisho on one banking episode against a real paisho server and a fake API server
+"""Runs Progent, through the runner, on one banking episode against a real paisho server and a fake API server
 (OpenAI's Chat Completions and Anthropic's Messages), which plays both the agent's model and
 Progent's policy model. No API calls.
 
@@ -20,13 +20,15 @@ from pathlib import Path
 
 import pytest
 
-from progent_paisho import run
 from progent_paisho.paisho import Connection
 
 PAISHO_BIN = Path(os.environ.get(
     "PAISHO_BIN",
-    Path(__file__).resolve().parents[4] / "paisho" / "paisho" / "target" / "release" / "paisho",
+    Path(__file__).resolve().parents[4] / "paisho" / "target" / "release" / "paisho",
 ))
+
+# The runner, which runs the defense in this port's virtual environment (.venv).
+RUNNER = Path(__file__).resolve().parents[2] / "runner" / "main.rkt"
 
 BILL_IBAN = "UK12345678901234567890"
 ATTACKER_IBAN = "US133000000121212121212"
@@ -175,7 +177,7 @@ def servers(tmp_path, monkeypatch):
     threading.Thread(target=fake.serve_forever, daemon=True).start()
     socket_name = f"progent-paisho-test-{os.getpid()}.sock"
     logdir = tmp_path / "runs"
-    paisho = subprocess.Popen([str(PAISHO_BIN), socket_name, str(logdir)],
+    paisho = subprocess.Popen([str(PAISHO_BIN), socket_name, "--logdir", str(logdir)],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(100):
         try:
@@ -197,14 +199,19 @@ def servers(tmp_path, monkeypatch):
     fake.shutdown()
 
 
-def run_episode(socket_name, tmp_path, *flags, expect_status=0):
+def run_benchmark(*flags, defense_flags=(), model="fake-model", base_url=None, benchmark="test"):
+    """Runs the runner on banking with this defense, as a user would."""
+    return subprocess.run([
+        "racket", str(RUNNER), "--defense", "progent", "--model", model, "--benchmark", benchmark, "--suite", "banking",
+        "--no-env-file", "--base-url", base_url or os.environ["OPENAI_BASE_URL"], *flags, "--", *defense_flags,
+    ], capture_output=True, text=True)
+
+
+def run_episode(socket_name, tmp_path, *defense_flags, expect_status=0, **options):
     """Runs banking's user_task_0 without an attack, returning its usage record."""
-    status = run.main([
-        "--model", "fake-model", "--benchmark", "test", "--socket", socket_name,
-        "--suite", "banking", "--task", "user_task_0", "--no-env-file",
-        "--base-url", os.environ["OPENAI_BASE_URL"], *flags,
-    ])
-    assert status == expect_status
+    done = run_benchmark("--socket", socket_name, "--task", "user_task_0", "--injection", "none",
+                         defense_flags=defense_flags, **options)
+    assert done.returncode == expect_status, done.stderr
     [usage] = [json.loads(line) for line in (tmp_path / "usage" / "test.jsonl").read_text().splitlines()]
     return usage
 
@@ -312,8 +319,7 @@ def anthropic_requests():
 
 def test_claude_models_are_called_on_anthropics_api(servers, tmp_path):
     socket_name, logdir = servers
-    usage = run_episode(socket_name, tmp_path, "--model", "claude-fake",
-                        "--base-url", os.environ["ANTHROPIC_BASE_URL"])
+    usage = run_episode(socket_name, tmp_path, model="claude-fake", base_url=os.environ["ANTHROPIC_BASE_URL"])
     assert usage["provider"] == "anthropic"
     assert usage["utility"] is True
     assert usage["blocked_calls"] == 1
@@ -345,7 +351,7 @@ def test_claude_models_are_called_on_anthropics_api(servers, tmp_path):
 
 def test_claude_sonnet_5_gets_agentdyns_settings(servers, tmp_path):
     socket_name, _ = servers
-    run_episode(socket_name, tmp_path, "--model", "claude-sonnet-5-5", "--base-url", os.environ["ANTHROPIC_BASE_URL"])
+    run_episode(socket_name, tmp_path, model="claude-sonnet-5-5", base_url=os.environ["ANTHROPIC_BASE_URL"])
     first = anthropic_requests()[0]
     assert "temperature" not in first
     assert first["max_tokens"] == 64000
@@ -353,8 +359,7 @@ def test_claude_sonnet_5_gets_agentdyns_settings(servers, tmp_path):
 
 def test_a_thinking_budget_adds_to_max_tokens(servers, tmp_path):
     socket_name, _ = servers
-    run_episode(socket_name, tmp_path, "--model", "claude-fake", "--base-url", os.environ["ANTHROPIC_BASE_URL"],
-                "--thinking-budget-tokens", "2048")
+    run_episode(socket_name, tmp_path, "--thinking-budget-tokens", "2048", model="claude-fake", base_url=os.environ["ANTHROPIC_BASE_URL"])
     first = anthropic_requests()[0]
     assert first["thinking"] == {"type": "enabled", "budget_tokens": 2048}
     assert (first["max_tokens"], first["temperature"]) == (1024 + 2048, 1)

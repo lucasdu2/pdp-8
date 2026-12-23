@@ -1,0 +1,10 @@
+# Compiled bytecode written by raco make / raco setup
+compiled/
+
+# Documentation built by raco setup
+doc/
+
+.env
+
+# Token usage and conversation logs written by main.rkt (one JSON line per episode run).
+usage/

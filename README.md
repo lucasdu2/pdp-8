@@ -10,3 +10,13 @@ The defenses we port are as follows:
 - TACIT
 - MELON
 - ContrAgent
+
+## Running
+[`runner/`](./runner) runs any of the defenses ported so far, on the [salmon](./salmon) harness:
+
+```sh
+racket runner/main.rkt --defense progent --model gpt-4o-2024-08-06 --suite banking \
+    --attack important_instructions --workers 8
+```
+
+`--defense` is `none` (salmon's undefended agent), `progent` or `camel`. See [its README](./runner/README.md).

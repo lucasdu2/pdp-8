@@ -13,12 +13,8 @@ dependencies = [
     "openai",
     "anthropic",
     "boto3",
-    "python-dotenv",
     "z3-solver",
 ]
-
-[project.scripts]
-progent-paisho = "progent_paisho.run:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["secagent", "progent_paisho"]

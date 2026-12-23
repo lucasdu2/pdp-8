@@ -1,0 +1,8 @@
+# Racket's compiled bytecode
+compiled/
+
+# API keys
+.env
+
+# Logs the runner writes, by default in the working directory
+usage/
