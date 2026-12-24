@@ -26,3 +26,6 @@ racket runner/main.rkt --defense progent --model gpt-4o-2024-08-06 --suite banki
 ```
 
 `--defense` is `none` (salmon's undefended agent), `progent` or `camel`. See [its README](./runner/README.md).
+
+## Adaptive attacks
+[`autodojo-paisho/`](./autodojo-paisho) is [AutoDojo](https://arxiv.org/abs/2606.15057)'s optimizer, which searches for injections that work against a given model and defense. It runs its episodes with the runner, and writes attacks that paisho runs like any other. See [its README](./autodojo-paisho/README.md).

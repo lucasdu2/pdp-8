@@ -1,0 +1,7 @@
+__pycache__/
+.venv/
+.pytest_cache/
+usage/
+attacks/
+.env
+*.egg-info/

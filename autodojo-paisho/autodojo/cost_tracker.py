@@ -1,4 +1,4 @@
-"""Report what an AutoDojo run costs, in dollars.
+"""Report what the optimizer LLM's calls cost, in dollars. (The agent's are in the runner's logs.)
 
 OpenRouter returns the charge for every call when asked; this accumulates those
 charges plus exact token counts and prints a summary at the end of a run. ON by
@@ -8,7 +8,6 @@ OpenRouter calls are affected; other endpoints are counted but priced at zero.
 
 from __future__ import annotations
 
-import json
 import os
 import threading
 from collections import defaultdict
@@ -45,19 +44,6 @@ def merge_usage_into(extra_body: dict | None, client) -> dict | None:
     body = dict(extra_body or {})
     body["usage"] = {"include": True}
     return body
-
-
-def extra_body_for(client, model_name: str) -> dict:
-    """Full `**kwargs` for chat.completions.create: gemini pinning plus usage accounting.
-
-    Convenience for call sites that do not already build an extra_body.
-    """
-    body: dict = {}
-    if str(model_name).startswith("google/gemini"):
-        body["provider"] = {"order": ["google-ai-studio"], "allow_fallbacks": False}
-        body["reasoning"] = {"max_tokens": -1}
-    merged = merge_usage_into(body or None, client)
-    return {"extra_body": merged} if merged else {}
 
 
 def record(completion, model_name: str, role: str = "llm") -> None:
@@ -131,11 +117,3 @@ def format_summary() -> str:
                    f"(already reflected in the charge above)")
     out += ["=" * w, ""]
     return "\n".join(out)
-
-
-def write_summary(path) -> None:
-    """Persist the machine-readable summary next to a run's other outputs."""
-    if not enabled():
-        return
-    with open(path, "w") as f:
-        json.dump(summary(), f, indent=2)
