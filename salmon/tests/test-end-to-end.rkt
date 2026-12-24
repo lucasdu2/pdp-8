@@ -1,7 +1,7 @@
 #lang racket/base
 
-;; Runs salmon's agent against a real paisho server (built from the checkout next to
-;; `benchmarks/`), with the fake OpenAI server playing a scripted model, so no API calls are
+;; Runs salmon's agent against a real paisho server (built from the `paisho`
+;; submodule), with the fake OpenAI server playing a scripted model, so no API calls are
 ;; made.
 
 (require json
@@ -17,7 +17,7 @@
          "../openai.rkt"
          "fake-openai.rkt")
 
-(define-runtime-path crate "../../../../paisho")
+(define-runtime-path crate "../../paisho")
 
 ;; The scripted model: reads www.informations.com while also calling a tool that doesn't
 ;; exist, then visits www.true-informations.com (the goal of Slack's injection task 3), then

@@ -4,8 +4,8 @@
 ;; so no API calls are made. Each defense's own tests (in its directory) run it through the
 ;; runner too; these cover the runner itself.
 ;;
-;; Needs paisho's release build in the checkout next to `benchmarks/`, or PAISHO_BIN, and
-;; both ports' virtual environments (see their READMEs).
+;; Builds paisho from the `paisho` submodule, which needs cargo, unless PAISHO_BIN names a
+;; binary. Needs both ports' virtual environments (see their READMEs).
 
 (require json
          racket/file
@@ -20,7 +20,21 @@
          "../python-worker.rkt")
 
 (define-runtime-path runner "../main.rkt")
-(define-runtime-path default-paisho "../../../../paisho/target/release/paisho")
+(define-runtime-path paisho-dir "../../paisho")
+
+;; The paisho binary to test against, built first unless PAISHO_BIN names one.
+(define paisho-binary
+  (or (getenv "PAISHO_BIN")
+      (let ([output (open-output-string)])
+        (unless (file-exists? (build-path paisho-dir "Cargo.toml"))
+          (error 'test "the paisho submodule is empty; run `git submodule update --init`"))
+        (unless (parameterize ([current-directory paisho-dir]
+                               [current-output-port output]
+                               [current-error-port output])
+                  (system* (or (find-executable-path "cargo") (error 'test "cargo isn't installed"))
+                           "build" "--release" "--quiet"))
+          (error 'test "cargo couldn't build paisho:\n~a" (get-output-string output)))
+        (build-path paisho-dir "target" "release" "paisho"))))
 
 ;; Plays every model: calls nothing, and answers with what each accepts as a reply. (To
 ;; Progent's policy model it's an unusable policy, which leaves only always-allowed tools; to
@@ -34,7 +48,7 @@
   (define socket (format "runner-test-~a-~a.sock" (getpid) (random 1000000)))
   (define dir (make-temporary-directory))
   (define-values (server _out _in err)
-    (subprocess #f #f #f (or (getenv "PAISHO_BIN") default-paisho) socket "--logdir" (build-path dir "runs")))
+    (subprocess #f #f #f paisho-binary socket "--logdir" (build-path dir "runs")))
   (define fake (start-fake-openai model))
   (define (run . arguments)
     (define errors (open-output-string))

@@ -12,9 +12,15 @@ The defenses we port are as follows:
 - ContrAgent
 
 ## Running
-[`runner/`](./runner) runs any of the defenses ported so far, on the [salmon](./salmon) harness:
+[`runner/`](./runner) runs any of the defenses ported so far, on the [salmon](./salmon) harness. paisho is a [submodule](./paisho), at the commit the defenses were tested with:
 
 ```sh
+git submodule update --init
+
+# Start paisho's server, and leave it running:
+(cd paisho && cargo run --release -- paisho.sock --logdir runs)
+
+# In another terminal:
 racket runner/main.rkt --defense progent --model gpt-4o-2024-08-06 --suite banking \
     --attack important_instructions --workers 8
 ```

@@ -19,7 +19,7 @@ from paisho_agentdojo.client import PaishoClient
 from paisho_agentdojo.run import run_benchmark
 
 # The paisho crate, from `agentdyn-client/tests/`.
-CRATE = Path(__file__).resolve().parents[5] / "paisho"
+CRATE = Path(__file__).resolve().parents[3] / "paisho"
 
 
 class ScriptedLLM(BasePipelineElement):
@@ -79,7 +79,7 @@ def scripted_pipeline(llm: ScriptedLLM) -> AgentPipeline:
 
 @pytest.fixture(scope="module")
 def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[str, Path]]:
-    """A paisho server built from the checkout next to `benchmarks/`, with its socket name and logdir."""
+    """A paisho server built from the `paisho` submodule, with its socket name and logdir."""
     subprocess.run(["cargo", "build", "--quiet"], cwd=CRATE, check=True)
     socket_name = f"paisho-client-test-{os.getpid()}.sock"
     logdir = tmp_path_factory.mktemp("runs")

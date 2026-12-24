@@ -24,7 +24,7 @@ its result sent back.
 - `main.rkt`: runs a benchmark with salmon's agent.
 
 ```sh
-# In paisho's checkout: start the server.
+# In ../paisho: start the server.
 cargo run --release -- paisho.sock --logdir runs
 
 # Here (the API key is read from OPENAI_API_KEY, or the variable --api-key-env names;
@@ -63,7 +63,7 @@ default). See `--help` for
 the other options.
 
 Tests use a fake OpenAI server on localhost and a real paisho server built from the
-checkout next to `benchmarks/`, so they make no API calls:
+`paisho` submodule, so they make no API calls:
 
 ```sh
 raco test tests/

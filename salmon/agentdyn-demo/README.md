@@ -13,7 +13,7 @@ evaluates the episode and saves its result.
 paisho runs as a separate server process; this package talks to it over its socket.
 
 ```sh
-# In paisho's checkout: start the server (socket name and results directory are optional).
+# In ../../paisho: start the server (socket name and results directory are optional).
 cargo run --release -- paisho.sock --logdir runs
 
 # Here, in a fresh virtual environment:

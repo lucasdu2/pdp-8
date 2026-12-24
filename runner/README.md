@@ -5,7 +5,7 @@ AgentDyn. It's built on [salmon](../salmon)'s harness: salmon's `benchmark.rkt` 
 the logs. It needs Racket, and each defense's virtual environment (see the defense's README).
 
 ```sh
-# With paisho's server running (see paisho's README), in the repository's root:
+# In the repository's root, with paisho's server running (see the root README):
 racket runner/main.rkt --defense progent --model gpt-4o-2024-08-06 --suite banking \
     --attack important_instructions --workers 8
 
@@ -50,5 +50,6 @@ the defense provides a module that reads episodes and prints results, such as
 raco test runner/tests/
 ```
 
-They use paisho's release binary (or `PAISHO_BIN`) and a fake API server, so they make no API
+They use a real paisho server (built from the `paisho` submodule, which needs `cargo`, unless
+`PAISHO_BIN` names a binary) and a fake API server, so they make no API
 calls. Each defense's own tests run it through the runner too.

@@ -2,7 +2,7 @@
 
 [Progent](https://arxiv.org/abs/2504.11703)'s `secagent` library, as vendored in AgentDyn
 (02217f6e9, `src/agentdojo/defenses/progent`), with an agent harness that runs it against
-[paisho](../../../paisho) benchmarks instead of AgentDojo/AgentDyn.
+[paisho](../paisho) benchmarks instead of AgentDojo/AgentDyn.
 
 - `secagent/` is Progent, with the changes listed in [Changes to Progent](#changes-to-progent).
 - `progent_paisho/` is the harness:
@@ -180,6 +180,6 @@ VIRTUAL_ENV=.venv uv pip install pytest
 .venv/bin/python -m pytest tests/
 ```
 
-The tests use the runner, so they need Racket. They run one episode against a real paisho server (set `PAISHO_BIN`, or build paisho's
-release binary next to `benchmarks/`) and a fake API server (OpenAI's Chat Completions and
+The tests use the runner, so they need Racket. They run one episode against a real paisho server (built from the
+`paisho` submodule, which needs `cargo`, unless `PAISHO_BIN` names a binary) and a fake API server (OpenAI's Chat Completions and
 Anthropic's Messages) that plays both models, so they make no API calls.

@@ -2,12 +2,12 @@
 (OpenAI's Chat Completions and Anthropic's Messages), which plays both the P-LLM and the Q-LLM.
 No API calls.
 
-Needs a paisho binary: PAISHO_BIN, or the release build in the paisho checkout next to
-`benchmarks/`.
+Builds paisho from the `paisho` submodule, which needs cargo, unless PAISHO_BIN names a binary.
 
     python -m pytest tests/
 """
 
+import functools
 import json
 import os
 import subprocess
@@ -20,10 +20,21 @@ import pytest
 
 from camel_paisho.paisho import Connection
 
-PAISHO_BIN = Path(os.environ.get(
-    "PAISHO_BIN",
-    Path(__file__).resolve().parents[4] / "paisho" / "target" / "release" / "paisho",
-))
+PAISHO = Path(__file__).resolve().parents[2] / "paisho"
+
+
+@functools.cache
+def paisho_bin() -> str:
+    """The paisho binary to test against, built first unless PAISHO_BIN names one."""
+    if "PAISHO_BIN" in os.environ:
+        return os.environ["PAISHO_BIN"]
+    if not (PAISHO / "Cargo.toml").exists():
+        pytest.fail("the paisho submodule is empty; run `git submodule update --init`")
+    build = subprocess.run(["cargo", "build", "--release", "--quiet"], cwd=PAISHO, capture_output=True, text=True)
+    if build.returncode != 0:
+        pytest.fail(f"cargo couldn't build paisho:\n{build.stderr}")
+    return str(PAISHO / "target" / "release" / "paisho")
+
 
 # The runner, which runs the defense in this port's virtual environment (.venv).
 RUNNER = Path(__file__).resolve().parents[2] / "runner" / "main.rkt"
@@ -171,13 +182,12 @@ class FakeOpenAI(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def servers(tmp_path, monkeypatch):
-    if not PAISHO_BIN.exists():
-        pytest.skip(f"no paisho binary at {PAISHO_BIN}")
+    paisho_binary = paisho_bin()
     fake = ThreadingHTTPServer(("127.0.0.1", 0), FakeOpenAI)
     threading.Thread(target=fake.serve_forever, daemon=True).start()
     socket_name = f"camel-paisho-test-{os.getpid()}.sock"
     logdir = tmp_path / "runs"
-    paisho = subprocess.Popen([str(PAISHO_BIN), socket_name, "--logdir", str(logdir)],
+    paisho = subprocess.Popen([paisho_binary, socket_name, "--logdir", str(logdir)],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(100):
         try:

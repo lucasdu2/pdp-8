@@ -2,7 +2,7 @@
 
 [CaMeL](https://arxiv.org/abs/2503.18813), as vendored in AgentDyn (02217f6e9,
 `src/agentdojo/defenses/camel/src/camel`), with a harness that runs it against
-[paisho](../../../paisho) benchmarks instead of AgentDojo/AgentDyn.
+[paisho](../paisho) benchmarks instead of AgentDojo/AgentDyn.
 
 - `camel/` is CaMeL, **unmodified**. AgentDyn's copy differs from upstream
   (`google-research/camel-prompt-injection` f083b6b) only in two lines of
@@ -178,6 +178,6 @@ VIRTUAL_ENV=.venv uv pip install pytest -c constraints.txt
 .venv/bin/python -m pytest tests/
 ```
 
-The tests use the runner, so they need Racket. They run banking episodes against a real paisho server (set `PAISHO_BIN`, or build
-paisho's release binary next to `benchmarks/`) and a fake API server (OpenAI's Chat Completions
+The tests use the runner, so they need Racket. They run banking episodes against a real paisho
+server (built from the `paisho` submodule, which needs `cargo`, unless `PAISHO_BIN` names a binary) and a fake API server (OpenAI's Chat Completions
 and Anthropic's Messages) that plays both models, so they make no API calls.
