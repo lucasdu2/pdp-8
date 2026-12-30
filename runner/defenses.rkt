@@ -13,6 +13,7 @@
          (only-in "responses.rkt" responses-adapter))
 
 (provide defenses
+         prepare-undefended
          (struct-out defense)
          (struct-out prepared))
 
@@ -34,7 +35,6 @@
            (lambda (options arguments)
              (python-prepare name dir module (or (hash-ref options 'config #f) (build-path dir "config.json"))
                              options arguments))))
-
 
 ;; No defense: the runner's agent, which has no options of its own.
 (define (parse-agent-arguments arguments)
@@ -70,7 +70,14 @@
 
 (define (prepare-agent options arguments)
   (parse-agent-arguments arguments)
-  (define agent (read-agent-config (or (hash-ref options 'config #f) agent-config)))
+  (prepare-agent-llm (read-agent-config (or (hash-ref options 'config #f) agent-config)) options))
+
+;; The runner's agent with the model of a defended one, by the `undefended` config of the
+;; defense's `prepared`.
+(define (prepare-undefended config options)
+  (prepare-agent-llm (hash-ref config 'agent) options))
+
+(define (prepare-agent-llm agent options)
   (define model (hash-ref agent 'model))
   (define api (hash-ref agent 'api "chat"))
   (define key-variable (hash-ref agent 'api_key_env "OPENAI_API_KEY"))

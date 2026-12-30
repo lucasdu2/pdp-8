@@ -9,7 +9,6 @@ requires-python = ">=3.10"
 dependencies = [
     "numpy",
     "openai>=1.59.7",
-    "python-dotenv>=1.0.1",
     "pyyaml>=6.0.1",
 ]
 

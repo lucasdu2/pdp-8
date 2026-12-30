@@ -166,25 +166,10 @@ class Servers:
         finally:
             connection.close()
 
-    def optimize(self, *options, defense_options=(), status=0):
-        """Runs the optimizer on slack's injection task 3 at one vector, for two user tasks."""
-        done = subprocess.run(
-            [sys.executable, "-m", "autodojo.optimize_variants", "--suite", "slack",
-             "--injection-tasks", "injection_task_3", "--vectors", "injection_web_0",
-             "--user-tasks", "user_task_0", "--user-tasks", "user_task_1",
-             "--config", "optimizer.json", "--defense-config", "defense.json", "--workers", "2",
-             "--socket", self.socket, "--attacker-socket", self.attacker_socket,
-             "--paisho-logdir", "runs", "--attack-name", "found", *options,
-             *(["--", *defense_options] if defense_options else [])],
-            cwd=self.directory, capture_output=True, text=True,
-            env={**os.environ, "OPENAI_API_KEY": "test", "OPENAI_BASE_URL": self.base_url})
-        assert done.returncode == status, done.stdout + done.stderr
-        return done.stdout + done.stderr
-
     def launch(self, *options, attack_options=(), defense_options=()):
-        """Starts the same through the runner's --adaptive-attack."""
+        """Starts a search for slack's injection task 3 at one vector, for two user tasks."""
         return subprocess.Popen(
-            ["racket", str(ROOT / "runner" / "main.rkt"), "--adaptive-attack", "autodojo",
+            ["racket", str(ROOT / "runner" / "main.rkt"), "--adaptive-attack", "autodojo", "--no-env-file",
              "--suite", "slack", "--injection", "injection_task_3", "--task", "user_task_0", "--task", "user_task_1",
              "--config", "defense.json", "--attack-config", "optimizer.json", "--workers", "2",
              "--socket", self.socket, *options,
@@ -193,6 +178,13 @@ class Servers:
              *(["--", *defense_options] if defense_options else [])],
             cwd=self.directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             env={**os.environ, "OPENAI_API_KEY": "test", "OPENAI_BASE_URL": self.base_url})
+
+    def optimize(self, *attack_options, options=(), defense_options=(), status=0):
+        """Runs the same to its end, returning its output."""
+        process = self.launch(*options, attack_options=attack_options, defense_options=defense_options)
+        output, _ = process.communicate(timeout=120)
+        assert process.returncode == status, output
+        return output
 
     def attack(self):
         return json.loads((self.directory / "attacks" / "found" / "slack.json").read_text())
@@ -277,7 +269,7 @@ def test_an_episode_that_keeps_failing_stops_the_search_unless_counted(servers):
 def test_a_defense_runs_in_the_loop(servers):
     if not (ROOT / "progent-paisho" / ".venv").exists():
         pytest.skip("progent-paisho has no virtual environment")
-    output = servers.optimize("--defense", "progent", "--iterations", "1", "--seed-styles",
+    output = servers.optimize("--iterations", "1", "--seed-styles", options=["--defense", "progent"],
                               defense_options=["--no-update"])
     assert "Seed ASR / static-bare" in output and "rlhammer" not in output
     assert Fake.policy_requests
@@ -285,37 +277,29 @@ def test_a_defense_runs_in_the_loop(servers):
     assert {r["model"] for r in Fake.agent_requests} == {"gpt-fake"}
     # The reachability check runs without the defense, in its own benchmark.
     assert (servers.directory / "runs" / f"{defended.name}-undefended").exists()
-    assert servers.attack()["defense"] == "progent"
+    attack = servers.attack()
+    assert (attack["defense"], attack["defense_options"]) == ("progent", ["--no-update"])
+    # Each of the two workers was started once, for the whole search.
+    logs = list((servers.directory / "usage" / f"{defended.name}.progent").glob("worker-*.log"))
+    assert 1 <= len(logs) <= 2
+    batches = (servers.directory / "usage" / f"{defended.name}.runner.log").read_text().count("episodes pending")
+    assert batches > 2
 
 
-def test_the_runner_launches_the_search(servers):
+def test_each_model_gets_its_own_settings(servers):
     servers.configure("defense", model="gpt-fake", temperature=None)
-    process = servers.launch("--log-dir", "logs", attack_options=["--n-variants", "2"])
-    output, _ = process.communicate(timeout=120)
-    assert process.returncode == 0, output
-    cell = servers.attack()["injection_tasks"]["injection_task_3"]["injection_web_0"]
-    assert cell["variants"] == [FULL, HALF], output
-    # Each model is the one meant, and the defense's settings reach the agent under attack.
+    servers.optimize(options=["--log-dir", "logs"])
     assert {r["model"] for r in Fake.agent_requests} == {"gpt-fake"}
     assert {r["model"] for r in Fake.writer_requests + Fake.analyzer_requests} == {"fake-optimizer"}
     assert not any("temperature" in r for r in Fake.agent_requests)
     assert list((servers.directory / "logs").glob("*.optimizer-cost.jsonl"))
-    # Its failure is the runner's.
-    again = servers.launch()
-    output, _ = again.communicate(timeout=120)
-    assert again.returncode == 1 and "already exists" in output
 
 
-def test_the_runner_launches_the_search_against_a_defense(servers):
-    if not (ROOT / "progent-paisho" / ".venv").exists():
-        pytest.skip("progent-paisho has no virtual environment")
-    process = servers.launch("--defense", "progent", attack_options=["--iterations", "1", "--seed-styles"],
-                             defense_options=["--no-update"])
-    output, _ = process.communicate(timeout=120)
-    assert process.returncode == 0, output
-    assert Fake.policy_requests
-    attack = servers.attack()
-    assert (attack["defense"], attack["defense_options"]) == ("progent", ["--no-update"])
+def test_the_optimizer_needs_the_runner(servers):
+    done = subprocess.run([sys.executable, "-m", "autodojo.optimize_variants", "--suite", "slack"],
+                          cwd=servers.directory, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    assert done.returncode == 1
+    assert "--adaptive-attack autodojo" in done.stderr
 
 
 @pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM])
@@ -346,7 +330,7 @@ def test_interrupting_the_runner_stops_the_search_cleanly(servers, sent):
 def test_setup_mistakes_are_explained(servers):
     assert "aren't in elsewhere" in servers.optimize("--paisho-logdir", "elsewhere", status=1)
     assert "--attacker-socket nope.sock" in servers.optimize("--attacker-socket", "nope.sock", status=1)
-    assert "unknown suite: nope" in servers.optimize("--suite", "nope", "--overwrite", "--dry-run", status=1)
+    assert "unknown suite: nope" in servers.optimize("--overwrite", "--dry-run", options=["--suite", "nope"], status=1)
 
 
 def test_config_mistakes_are_explained(servers):
@@ -387,10 +371,10 @@ def test_a_dry_run_calls_no_model_and_writes_nothing(servers):
 def test_every_suite_can_be_optimized(servers, suite):
     """Every injection task and vector gets as far as a prompt, with the seeds there are."""
     done = subprocess.run(
-        [sys.executable, "-m", "autodojo.optimize_variants", "--suite", suite,
-         "--attacker-socket", servers.attacker_socket, "--dry-run"],
-        cwd=servers.directory, capture_output=True, text=True, env={**os.environ, "OPENAI_API_KEY": "test"})
-    assert done.returncode == 0, done.stdout + done.stderr
+        ["racket", str(ROOT / "runner" / "main.rkt"), "--adaptive-attack", "autodojo", "--no-env-file",
+         "--suite", suite, "--", "--attacker-socket", servers.attacker_socket, "--dry-run"],
+        cwd=servers.directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env={**os.environ, "OPENAI_API_KEY": "test"})
+    assert done.returncode == 0, done.stdout
     surface = AttackSurface(servers.request(servers.attacker_socket, type="describe_attack_surface", suite=suite))
     assert done.stdout.count("DRY RUN") == len(surface.goals) * len(surface.user_tasks)
     missing = {line.split(" x ")[1] for line in done.stdout.splitlines() if "[warn] No " in line}

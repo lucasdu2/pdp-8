@@ -26,7 +26,7 @@
 
 ;; What a defense's options come to: the benchmark's default name, what to log with each
 ;; episode, `undefended`, and `make-start-worker`, which takes the benchmark's name and a directory
-;; for the defense's own output, and returns the `start-worker` that `run-episodes` takes.
+;; for the defense's own output, and returns the `start-worker` that `make-worker-pool` takes.
 ;; `undefended` is a config with which the runner's own agent runs the defended agent's model, for
 ;; comparison.
 (struct prepared (benchmark meta undefended make-start-worker))

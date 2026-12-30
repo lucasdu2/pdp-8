@@ -11,16 +11,33 @@
          "llm.rkt"
          "paisho.rkt")
 
-(provide run-episodes
+(provide make-worker-pool
+         stop-worker-pool!
+         run-episodes
          default-benchmark-name)
+
+;; Workers, which outlive a call of `run-episodes`, so that another call for the same benchmark
+;; needn't start them again. `start-worker` starts one (see `run-episodes`); `idle` holds those
+;; not running episodes.
+(struct worker-pool (start-worker idle))
+
+(define (make-worker-pool start-worker)
+  (worker-pool start-worker (make-async-channel)))
+
+;; Stops the pool's workers, when no call of `run-episodes` is using it.
+(define (stop-worker-pool! pool)
+  (define worker (async-channel-try-get (worker-pool-idle pool)))
+  (when worker
+    ((cdr worker))
+    (stop-worker-pool! pool)))
 
 ;; Starts (or resumes) the benchmark `name` and runs its pending episodes that `select?`
 ;; accepts, on `workers` workers running in parallel. Returns the finished episodes (each with
 ;; its outcome and `usage`) and the failed ones (with why; they have no saved result, so they
 ;; stay pending).
 ;;
-;; `start-worker` is called once for each worker, and returns two procedures: one that runs an
-;; episode (as in the benchmark's `pending` list) from paisho's `start` to its `finish`, and
+;; The workers are `pool`'s, whose `start-worker` is called for each one it doesn't have yet. It
+;; returns two procedures: one that runs an episode (as in the benchmark's `pending` list) from paisho's `start` to its `finish`, and
 ;; one that stops the worker. Running an episode returns a hash with:
 ;;   'outcome       a jsexpr hash with paisho's `utility` and `security`, or the `error` that
 ;;                  failed the episode, and anything else to log with it
@@ -34,7 +51,7 @@
 ;; its usage. Resumed runs append to the same file, so it covers every episode run under
 ;; `name`. With `conversation-log`, a file path, each finished episode appends a JSON line to
 ;; it with `meta`, the episode and its conversation.
-(define (run-episodes start-worker
+(define (run-episodes pool
                       #:name name
                       #:meta [meta (hasheq)]
                       #:usage-log [usage-log #f]
@@ -96,7 +113,11 @@
          (append-line! conversation-log episode (hash-ref result 'conversation)))]))
 
   (define (worker)
-    (define-values (run-episode stop) (start-worker))
+    (define this-worker
+      (or (async-channel-try-get (worker-pool-idle pool))
+          (let-values ([(run-episode stop) ((worker-pool-start-worker pool))])
+            (cons run-episode stop))))
+    (define run-episode (car this-worker))
     (let loop ()
       (define episode (sync/timeout 0 todo))
       (when episode
@@ -107,7 +128,7 @@
             (run-episode episode)))
         (call-with-semaphore lock (lambda () (record! episode result)))
         (loop)))
-    (stop))
+    (async-channel-put (worker-pool-idle pool) this-worker))
 
   ;; Racket threads are lightweight and interleave while waiting on the model and paisho,
   ;; which is where episodes spend their time.

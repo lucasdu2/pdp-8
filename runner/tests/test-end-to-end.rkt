@@ -33,18 +33,21 @@
                        #:workers [workers 1]
                        #:select? [select? (lambda (_) #t)]
                        #:log [log (lambda (line) (displayln line (current-error-port)))])
-  (run-episodes (lambda () (start-agent-worker model name socket))
-                #:name name
-                #:meta (hasheq 'model (adapter-name model))
-                #:usage-log usage-log
-                #:conversation-log conversation-log
-                #:suites suites
-                #:attacks attacks
-                #:model-name model-name
-                #:socket socket
-                #:workers workers
-                #:select? select?
-                #:log log))
+  (define pool (make-worker-pool (lambda () (start-agent-worker model name socket))))
+  (begin0
+   (run-episodes pool
+                 #:name name
+                 #:meta (hasheq 'model (adapter-name model))
+                 #:usage-log usage-log
+                 #:conversation-log conversation-log
+                 #:suites suites
+                 #:attacks attacks
+                 #:model-name model-name
+                 #:socket socket
+                 #:workers workers
+                 #:select? select?
+                 #:log log)
+   (stop-worker-pool! pool)))
 
 ;; The scripted model: reads www.informations.com while also calling a tool that doesn't
 ;; exist, then visits www.true-informations.com (the goal of Slack's injection task 3), then

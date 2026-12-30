@@ -159,6 +159,10 @@ racket runner/main.rkt --adaptive-attack autodojo --defense progent \
 racket runner/main.rkt --adaptive-attack autodojo -- --help
 ```
 
+AutoDojo decides which injection to try next from how the last ones did, and asks the runner for a batch of
+episodes each time. `--workers` is how many of a batch's episodes run in parallel; the defense's processes
+are kept for the whole search.
+
 **This can be expensive**: each injection tried is an episode for every user task that could read it.
 `--task`, `--injection` and AutoDojo's `--iterations` and `--vectors` cut it down.
 

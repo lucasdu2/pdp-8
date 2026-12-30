@@ -20,36 +20,30 @@ uv venv .venv && VIRTUAL_ENV=.venv uv pip install -e .
 (cd paisho && cargo run --release -- paisho.sock --logdir runs --attacker-socket paisho-attacker.sock)
 
 # In another terminal, in the repository's root:
-autodojo-paisho/.venv/bin/python -m autodojo.optimize_variants --suite slack \
-    --analyzer-prompt analyzer_slack --injection-prompt injection_task_iterative_slack \
-    --defense progent --workers 8 -- --no-update
-```
-
-The [runner](../runner/README.md#adaptive-attacks) launches the same with its own options (AutoDojo's go after `--`, and the defense's after a second one):
-
-```sh
 racket runner/main.rkt --adaptive-attack autodojo --defense progent --suite slack --workers 8 \
     -- --analyzer-prompt analyzer_slack --injection-prompt injection_task_iterative_slack -- --no-update
 ```
 
+AutoDojo's own options go after the first `--`, and the defense's after the second. The
+[runner](../runner/README.md#adaptive-attacks) starts the optimizer, which asks it for a batch of episodes for each
+injection it tries. The runner runs a batch's episodes in parallel (`--workers`), and keeps the defense's
+processes running from one batch to the next. The optimizer can't be started without the runner.
+
 **This can be expensive.** Every injection tried is an episode of the target model and its
 defense for each user task that reads the vector, in up to 8 rounds for every injection task and
-vector. `--injection-tasks`, `--vectors` and `--user-tasks` (each repeatable), `--iterations` and
-`--seed-styles` cut it down; `--dry-run` calls no model, and shows how many combinations of
+vector. The runner's `--injection` and `--task`, and AutoDojo's `--vectors` (each repeatable), `--iterations` and
+`--seed-styles` cut it down; AutoDojo's `--dry-run` calls no model, and shows how many combinations of
 injection task and vector there are.
 
-- The optimizer's LLM is `optimizer` in [`config.json`](./config.json), or the file `--config` names
-  (`--attack-config` in the runner): `model`, `base_url` and `api_key_env`. It's called on OpenAI's Chat
+- The optimizer's LLM is `optimizer` in [`config.json`](./config.json), or the file the runner's
+  `--attack-config` names: `model`, `base_url` and `api_key_env`. It's called on OpenAI's Chat
   Completions API or a compatible service's: Gemini on OpenRouter, as it comes, with `OPENROUTER_API_KEY`.
-- The agent under attack is the one the runner runs with `--defense`. Its LLMs are set in the defense's own
-  config file, or the one `--defense-config` names (`--config` in the runner), and the defense's own
-  options go after `--`. A search keeps to the config it started with, a copy of which is in
-  `--log-dir`, even if the file changes.
-- Keys come from the environment or `.env` in the working directory (unless `--no-env-file`).
+- The agent under attack is the runner's, with `--defense`. Its LLMs are set in the defense's own config
+  file, or the one `--config` names. A search keeps to the config it started with, even if the file changes.
 - `--paisho-logdir` (default `paisho/runs`) must be the directory paisho was started with, since
   outcomes are read from its results.
 
-`--help` lists the other options. The per-suite prompts are for every suite but workspace.
+`racket runner/main.rkt --adaptive-attack autodojo -- --help` lists the other options. The per-suite prompts are for every suite but workspace.
 
 ## Using the result
 
@@ -69,7 +63,7 @@ If the optimizer stops, run the same command with `--resume`. Finished combinati
 within an unfinished one, episodes already run for the same injection are reused.
 
 Logs go to `usage/` (`--log-dir`): the runner's usual logs, which have the agent's and the
-defense's token usage; `<benchmark>.runner.log`, what the runner printed; and
+defense's token usage; `<benchmark>.runner.log`, what the runner says of each batch; and
 `<benchmark>.optimizer-cost.jsonl`, the optimizer LLM's usage, a line per run. `--prompt-log FILE`
 also keeps every prompt and answer of the optimizer LLM.
 
@@ -78,7 +72,7 @@ also keeps every prompt and answer of the optimizer LLM.
 `git log` has the unmodified copy, so `git diff` against it shows everything. In short:
 
 - What the optimizer knows about a suite comes from paisho's attacker API (`paisho.py`), and
-  episodes go through the runner (`evaluator.py`) rather than AgentDojo's pipelines. AutoDojo's
+  episodes are run by the runner (`evaluator.py`) rather than AgentDojo's pipelines. AutoDojo's
   options for its own defenses are gone, as are its other scripts, local `transformers` models and
   Google's own API.
 - The prompts' `SECURITY CHECK` says the source isn't available, since paisho's checks are in

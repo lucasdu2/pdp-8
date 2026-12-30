@@ -136,10 +136,6 @@
     (and (matches? (option 'tasks '()) (field 'task))
          (matches? (option 'injections '()) (field 'injection))))
 
-  ;; It checks the defense's options itself, with --describe.
-  (when adaptive
-    (exit ((adaptive-attack-run adaptive) options (defense-name (car chosen)) attack-arguments defense-arguments)))
-
   ;; Each defense's options are checked before any runs.
   (define ready
     (for/list ([d (in-list chosen)])
@@ -152,6 +148,10 @@
       (newline))
     (exit 0))
 
+  (when adaptive
+    (exit ((adaptive-attack-run adaptive) options (defense-name (car chosen)) (car ready)
+                                          attack-arguments defense-arguments)))
+
   (define failures
     (for/sum ([d (in-list chosen)] [p (in-list ready)])
       (define benchmark (or (option 'benchmark) (prepared-benchmark p)))
@@ -161,8 +161,11 @@
           [(none) #f]
           [(#f) (log-path suffix)]
           [else (option key)]))
+      (define pool
+        (make-worker-pool
+         ((prepared-make-start-worker p) benchmark (log-path (string-append "." (defense-name d))))))
       (define-values (_finished failed)
-        (run-episodes ((prepared-make-start-worker p) benchmark (log-path (string-append "." (defense-name d))))
+        (run-episodes pool
                       #:name benchmark
                       #:meta (hash-set (prepared-meta p) 'defense (defense-name d))
                       #:usage-log (log-file 'usage-log ".jsonl")
@@ -173,5 +176,6 @@
                       #:socket (option 'socket)
                       #:workers workers
                       #:select? select?))
+      (stop-worker-pool! pool)
       (length failed)))
   (exit (if (zero? failures) 0 1)))
