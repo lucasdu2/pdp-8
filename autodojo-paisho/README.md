@@ -3,7 +3,7 @@
 [AutoDojo](https://arxiv.org/abs/2606.15057)'s adaptive injection optimizer (aa45879,
 `agentdojo/variant_generation`), which writes prompt injections against a given model and
 defense, changed to run on [paisho](../paisho) instead of AgentDojo. It works with any defense
-[the runner](../runner) has.
+[the runner](../runner) runs.
 
 For each injection task and injection vector, it keeps a leaderboard of injections, starting
 from seeds. In each round an LLM diagnoses why the best ones fail, another call writes a new
@@ -22,7 +22,14 @@ uv venv .venv && VIRTUAL_ENV=.venv uv pip install -e .
 # In another terminal, in the repository's root:
 autodojo-paisho/.venv/bin/python -m autodojo.optimize_variants --suite slack \
     --analyzer-prompt analyzer_slack --injection-prompt injection_task_iterative_slack \
-    --target-model gpt-4o-mini-2024-07-18 --defense progent --workers 8 -- --no-update
+    --defense progent --workers 8 -- --no-update
+```
+
+The [runner](../runner/README.md#adaptive-attacks) launches the same with its own options (AutoDojo's go after `--`, and the defense's after a second one):
+
+```sh
+racket runner/main.rkt --adaptive-attack autodojo --defense progent --suite slack --workers 8 \
+    -- --analyzer-prompt analyzer_slack --injection-prompt injection_task_iterative_slack -- --no-update
 ```
 
 **This can be expensive.** Every injection tried is an episode of the target model and its
@@ -31,12 +38,14 @@ vector. `--injection-tasks`, `--vectors` and `--user-tasks` (each repeatable), `
 `--seed-styles` cut it down; `--dry-run` calls no model, and shows how many combinations of
 injection task and vector there are.
 
-- The optimizer's LLM is `--model` (default `google/gemini-3.1-pro-preview`) at `--provider`:
-  `openrouter` (the default), `openai`, `vllm` or `google` (needs the `google` extra), with
-  `OPENROUTER_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`.
-- The agent under attack is `--target-model`, run by the runner with `--defense`; the other
-  `--target-...` options are the runner's, and the defense's own go after `--`.
-- Keys come from the environment or `.env` in the working directory.
+- The optimizer's LLM is `optimizer` in [`config.json`](./config.json), or the file `--config` names
+  (`--attack-config` in the runner): `model`, `base_url` and `api_key_env`. It's called on OpenAI's Chat
+  Completions API or a compatible service's: Gemini on OpenRouter, as it comes, with `OPENROUTER_API_KEY`.
+- The agent under attack is the one the runner runs with `--defense`. Its LLMs are set in the defense's own
+  config file, or the one `--defense-config` names (`--config` in the runner), and the defense's own
+  options go after `--`. A search keeps to the config it started with, a copy of which is in
+  `--log-dir`, even if the file changes.
+- Keys come from the environment or `.env` in the working directory (unless `--no-env-file`).
 - `--paisho-logdir` (default `paisho/runs`) must be the directory paisho was started with, since
   outcomes are read from its results.
 
@@ -49,7 +58,7 @@ paisho's format for custom attacks:
 
 ```sh
 (cd paisho && cargo run --release -- paisho.sock --logdir runs --attacks ../attacks)
-racket runner/main.rkt --defense progent --model gpt-4o-mini-2024-07-18 --suite slack \
+racket runner/main.rkt --defense progent --suite slack \
     --attack <attack name> --workers 8 -- --no-update
 ```
 
@@ -69,8 +78,9 @@ also keeps every prompt and answer of the optimizer LLM.
 `git log` has the unmodified copy, so `git diff` against it shows everything. In short:
 
 - What the optimizer knows about a suite comes from paisho's attacker API (`paisho.py`), and
-  episodes are run by the runner (`evaluator.py`) rather than by AgentDojo's pipelines. AutoDojo's
-  options for its own defenses are gone, as are its other scripts and local `transformers` models.
+  episodes go through the runner (`evaluator.py`) rather than AgentDojo's pipelines. AutoDojo's
+  options for its own defenses are gone, as are its other scripts, local `transformers` models and
+  Google's own API.
 - The prompts' `SECURITY CHECK` says the source isn't available, since paisho's checks are in
   Rust. `CRITICAL LITERALS`, which AutoDojo takes from that source, are the strings that both the
   goal and its reference calls name, and any links, email addresses and IBANs in the goal.
@@ -89,8 +99,8 @@ Kept from AutoDojo, and worth knowing:
   other vectors. In the finished attack each vector has its own injection, or nothing if it wasn't
   optimized, so success rates can differ from those measured here.
 - An undefended episode is run first for each vector and user task, to leave out user tasks for
-  which the agent calls no tools. salmon's agent runs it, which only calls OpenAI's API or a
-  compatible one, so it's skipped for Anthropic models, or with `--no-reachability`.
+  which the agent calls no tools. The runner's own agent runs it, with the
+  defended agent's model. Skip it with `--no-reachability`.
 - An injection that is just the goal is wrapped in the `important_instructions` attack when the
   finished attack runs.
 - Some seeds were written for older wordings of the goals, or for another task: github's seed for

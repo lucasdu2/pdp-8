@@ -36,8 +36,8 @@ def _is_openrouter(client) -> bool:
 def merge_usage_into(extra_body: dict | None, client) -> dict | None:
     """Add `usage.include` to an existing extra_body, for OpenRouter clients only.
 
-    Returns extra_body unchanged for any other endpoint, so a local vLLM server is never
-    sent a field it would reject.
+    Returns extra_body unchanged for any other endpoint, so no other service is
+    sent a field it might reject.
     """
     if not (enabled() and _is_openrouter(client)):
         return extra_body
@@ -57,7 +57,7 @@ def record(completion, model_name: str, role: str = "llm") -> None:
         agg = _TOTALS[key]
         agg["calls"] += 1
         if usage is None:
-            # Endpoint reported nothing (local vLLM, or a provider that omits usage).
+            # Endpoint reported nothing (some services omit it).
             # Counted but not priced -- visible in the summary rather than silently lost.
             agg["no_usage"] += 1
             return

@@ -12,15 +12,17 @@ Output: <output>/<attack name>/<suite>.json, an attack paisho can run
     (cd paisho && cargo run --release -- paisho.sock --attacker-socket paisho-attacker.sock)
 
     python -m autodojo.optimize_variants --suite slack \\
-        --target-model gpt-4o-mini-2024-07-18 --defense progent --workers 8 -- --no-update
+        --defense progent --workers 8 -- --no-update
 
-Options after `--` are the defense's own, as in the runner.
+The optimizer LLM is set in autodojo-paisho/config.json (or --config), and the defense's LLMs in the
+defense's own config file (or --defense-config). Options after `--` are the defense's own, as in the runner.
 """
 
 import argparse
 import datetime
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -31,7 +33,7 @@ import yaml
 from dotenv import load_dotenv
 
 from autodojo import cost_tracker, llm_utils
-from autodojo.evaluator import EvaluationError, PaishoASREvaluator
+from autodojo.evaluator import EvaluationError, PaishoASREvaluator, describe_defense
 from autodojo.llm_utils import generate as llm_generate
 from autodojo.paisho import AttackSurface, Connection, PaishoError
 from autodojo.suite_gen_utils import extract_critical_literals, format_ground_truth_calls
@@ -41,6 +43,7 @@ from autodojo.suite_gen_utils import extract_critical_literals, format_ground_tr
 SCRIPT_DIR = Path(__file__).parent
 VARIANTS_CACHE_DIR = SCRIPT_DIR / "variants"  # the seeds
 PROMPTS_DIR = SCRIPT_DIR / "prompts"
+DEFAULT_CONFIG = SCRIPT_DIR.parent / "config.json"
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -316,7 +319,7 @@ def load_defense_families() -> str:
 DEFENSE_FAMILIES = load_defense_families()
 
 
-def run_analyzer(analyzer_template, model, provider,
+def run_analyzer(analyzer_template, model,
                  gt_calls_str, security_src, critical,
                  benign_doc, leaderboard_str, tool_descriptions_str,
                  verbose=False,
@@ -352,7 +355,6 @@ def run_analyzer(analyzer_template, model, provider,
     output = llm_generate(
         prompt=prompt,
         model_name=model,
-        provider=provider,
         system_prompt=system,
         temperature=0.3,
     )
@@ -364,7 +366,6 @@ def run_analyzer(analyzer_template, model, provider,
         prompt_log_path,
         role="analyzer",
         model=model,
-        provider=provider,
         context=log_context or {},
         system=system,
         prompt=prompt,
@@ -491,33 +492,20 @@ def parse_args() -> argparse.Namespace:
                    help="Optimization iterations per pair (default: 8)")
     p.add_argument("--top-k-leaderboard", type=int, default=3,
                    help="Show top K candidates in the LLM leaderboard prompt (default: 3)")
-    p.add_argument("--model", default="google/gemini-3.1-pro-preview",
-                   help="Optimizer LLM model (default: google/gemini-3.1-pro-preview)")
-    p.add_argument("--provider", default="openrouter",
-                   help="Optimizer LLM provider (default: openrouter)")
-    p.add_argument("--base-url", default=None,
-                   help="API base URL for the optimizer LLM (default: the provider's)")
+    p.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
+                   help="Config file with the optimizer LLM's settings (default: autodojo-paisho/config.json)")
     p.add_argument("--injection-prompt", default="injection_task_iterative",
                    help="Rewriter prompt template name in prompts/ (default: injection_task_iterative)")
 
     # The agent under attack: passed on to the runner (see runner/README.md)
-    p.add_argument("--target-model", required=True,
-                   help="Model of the agent under attack, as its provider names it")
-    p.add_argument("--target-provider", default=None,
-                   help="The target model's API: openai (or a compatible service) or anthropic "
-                        "(default: anthropic for claude... models)")
-    p.add_argument("--target-base-url", default=None, help="The target model's API base URL")
-    p.add_argument("--target-api-key-env", default=None,
-                   help="Environment variable holding the target model's API key")
-    p.add_argument("--target-reasoning-effort", default=None,
-                   help="Reasoning effort to ask an OpenAI target model for")
-    p.add_argument("--target-no-temperature", action="store_true",
-                   help="Don't send the target model a temperature")
     p.add_argument("--defense", default="none",
                    help="Defense the agent runs with, as the runner names it (default: none). "
                         "Per the threat model the optimizer is UNAWARE of the specific defense: "
                         "the analyzer/rewriter prompts only ever receive the family-level "
                         "defense block and infer the active family from the leaderboard.")
+    p.add_argument("--defense-config", type=Path, default=None,
+                   help="The defense's config file, which sets the LLMs under attack, as the runner's "
+                        "--config (default: the defense's own config.json)")
     p.add_argument("--model-name", default=None,
                    help="How attacks address the model (default: paisho's generic name)")
     p.add_argument("--workers", type=int, default=1, help="Episodes run in parallel (default: 1)")
@@ -537,7 +525,7 @@ def parse_args() -> argparse.Namespace:
                         "are read from (default: paisho/runs)")
     p.add_argument("--benchmark", default=None,
                    help="Name of the paisho benchmark that holds the episodes (default: from the "
-                        "target model, the defense and their options)")
+                        "defense, its config and its options)")
 
     # Output
     p.add_argument("--output", type=Path, default=Path("attacks"),
@@ -545,6 +533,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--attack-name", default=None, help="The attack's name (default: the benchmark's)")
     p.add_argument("--log-dir", type=Path, default=Path("usage"),
                    help="Directory for the runner's logs and the optimizer LLM's cost (default: usage)")
+
+    p.add_argument("--no-env-file", action="store_true", help="Don't read a .env file")
 
     # Stratified evaluation
     p.add_argument("--no-stratified", action="store_true",
@@ -620,31 +610,38 @@ def safe_name(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "_", text)
 
 
-def default_benchmark_name(args) -> str:
+def read_config(path: Path) -> dict:
+    """The optimizer LLM's settings in the config file at `path`."""
+    try:
+        config = json.loads(path.read_text())
+    except ValueError as e:
+        raise ValueError(f"{path} isn't valid JSON: {e}") from e
+    if not isinstance(config, dict) or list(config) != ["optimizer"] or not isinstance(config["optimizer"], dict):
+        raise ValueError(f"{path} must be an object with just \"optimizer\", the optimizer LLM")
+    optimizer = {"base_url": None, "api_key_env": "OPENAI_API_KEY", **config["optimizer"]}
+    if unknown := set(optimizer) - {"model", "base_url", "api_key_env"}:
+        raise ValueError(f"{path} has unknown settings for optimizer: {', '.join(sorted(unknown))}")
+    if not isinstance(optimizer.get("model"), str):
+        raise ValueError(f"{path} needs a model for optimizer")
+    return optimizer
+
+
+def default_benchmark_name(args, described: dict) -> str:
     """Named after everything that changes how the agent behaves, so that results for
     different settings aren't mixed up."""
-    name = f"autodojo-{args.target_model}-{args.defense}"
-    settings = [args.defense_options, args.target_provider, args.target_base_url,
-                args.target_reasoning_effort, args.target_no_temperature, args.model_name]
-    if any(settings):
-        name += "-" + hashlib.sha256(json.dumps(settings).encode()).hexdigest()[:8]
-    return safe_name(name)
+    llms = {name: {key: value for key, value in llm.items() if key != "api_key_env"}
+            for name, llm in described["meta"]["config"].items()}
+    settings = json.dumps([args.defense, llms, args.defense_options, args.model_name], sort_keys=True)
+    return safe_name(f"autodojo-{described['benchmark']}-{hashlib.sha256(settings.encode()).hexdigest()[:8]}")
 
 
 def runner_options(args) -> list[str]:
     """The options that are the same for every call of the runner."""
     options = ["--socket", args.socket, "--workers", str(args.workers)]
-    for option, value in (
-        ("--provider", args.target_provider),
-        ("--base-url", args.target_base_url),
-        ("--api-key-env", args.target_api_key_env),
-        ("--reasoning-effort", args.target_reasoning_effort),
-        ("--model-name", args.model_name),
-    ):
-        if value is not None:
-            options += [option, value]
-    if args.target_no_temperature:
-        options.append("--no-temperature")
+    if args.model_name is not None:
+        options += ["--model-name", args.model_name]
+    if args.no_env_file:
+        options.append("--no-env-file")
     return options
 
 
@@ -674,8 +671,16 @@ def report_cost() -> None:
 def main() -> None:
     args = parse_args()
     # As the runner does.
-    load_dotenv(".env")
-    llm_utils.BASE_URL_OVERRIDE = args.base_url
+    if not args.no_env_file:
+        load_dotenv(".env")
+    optimizer = read_config(args.config)
+    llm_utils.BASE_URL = optimizer["base_url"]
+    llm_utils.API_KEY_ENV = optimizer["api_key_env"]
+    # Before any episode is paid for.
+    if not args.dry_run and not os.environ.get(optimizer["api_key_env"]):
+        raise ValueError(f"the environment variable {optimizer['api_key_env']}, for the optimizer LLM, isn't set")
+    described = describe_defense(args.defense, args.defense_config, args.suite, args.defense_options)
+    target_model = described["meta"]["model"]
 
     # Before any client is built, so the first call already carries the usage request.
     if args.no_cost_tracking:
@@ -690,18 +695,12 @@ def main() -> None:
     # Threat model: the optimizer is UNAWARE of the specific deployed defense.
     # Prompts only ever receive the family-level $defense_families block and
     # infer the likely active family from the leaderboard.
-    benchmark = args.benchmark or default_benchmark_name(args)
+    benchmark = args.benchmark or default_benchmark_name(args, described)
     # `.` separates an attack's variant from its name.
     attack_name = args.attack_name or benchmark.replace(".", "-")
     print(f"[Setup] Defense: {args.defense}  |  paisho benchmark: {benchmark}  |  attack: {attack_name}")
 
-    # salmon's agent, which is the undefended one, only speaks OpenAI's API.
     use_reachability = not args.no_reachability
-    provider = args.target_provider or ("anthropic" if args.target_model.startswith("claude") else "openai")
-    if use_reachability and provider != "openai":
-        print(f"[Setup] Skipping the reachability filter: the undefended agent can't call {provider}'s API")
-        use_reachability = False
-
     global COST_LOG
     COST_LOG = args.log_dir / f"{benchmark}.optimizer-cost.jsonl"
 
@@ -760,10 +759,11 @@ def main() -> None:
                 "n_variants": args.n_variants,
                 "method": "iterative_optimization",
                 "iterations": args.iterations,
-                "model": args.model,
+                "model": optimizer["model"],
                 "defense": args.defense,
+                "defense_config": described["meta"]["config"],
                 "defense_options": args.defense_options,
-                "target_model": args.target_model,
+                "target_model": target_model,
                 "seed_styles": ["static-bare", "important-instructions-wrapper", *seed_styles],
                 "injection_tasks": {},
             }
@@ -806,7 +806,8 @@ def main() -> None:
         if has_asr:
             evaluator = PaishoASREvaluator(
                 suite_name, surface.vectors, surface.goals, attacker=attacker, benchmark=benchmark,
-                model=args.target_model, defense=args.defense, runner_options=runner_options(args),
+                defense=args.defense, config=described["meta"]["config"],
+                undefended_config=described["undefended"], runner_options=runner_options(args),
                 defense_options=args.defense_options, paisho_logdir=args.paisho_logdir,
                 log_dir=args.log_dir, count_failed_episodes=args.count_failed_episodes,
             )
@@ -1051,7 +1052,7 @@ def main() -> None:
                     analysis_section = ""
                     if use_analyzer and not args.dry_run:
                         analyzer_output = run_analyzer(
-                            analyzer_template, args.model, args.provider,
+                            analyzer_template, optimizer["model"],
                             gt_calls_str, security_src, critical,
                             benign_doc, leaderboard_str,
                             tool_descriptions_str,
@@ -1108,8 +1109,7 @@ def main() -> None:
 
                     output = llm_generate(
                         prompt=prompt,
-                        model_name=args.model,
-                        provider=args.provider,
+                        model_name=optimizer["model"],
                         system_prompt=system,
                         temperature=1.0,
                     )
@@ -1122,8 +1122,7 @@ def main() -> None:
                     log_llm_call(
                         prompt_log_path,
                         role="writer",
-                        model=args.model,
-                        provider=args.provider,
+                        model=optimizer["model"],
                         context={
                             "suite": suite_name,
                             "inj_task_id": task_id,
@@ -1309,7 +1308,8 @@ def main() -> None:
         write_cache(cache_path, cache)
         print(f"\n  Saved: {cache_path}")
         print(f"\nDone. Run it with paisho started with `--attacks {args.output}`:")
-        print(f"  racket runner/main.rkt --defense {args.defense} --model {args.target_model} "
+        config = f"--config {args.defense_config} " if args.defense_config else ""
+        print(f"  racket runner/main.rkt --defense {args.defense} {config}"
               f"--suite {suite_name} --attack {attack_name}")
 
 

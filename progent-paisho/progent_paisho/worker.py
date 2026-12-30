@@ -15,48 +15,28 @@ import traceback
 
 from .prompts import DEFAULT_SYSTEM_PROMPT
 
+# The LLMs in the config file, and the settings each takes (see the README).
+SETTINGS = {
+    "agent": ["model", "base_url", "api_key_env", "temperature", "reasoning_effort"],
+    "policy": ["model", "base_url", "api_key_env"],
+}
 
-# AgentDyn's settings for Anthropic models (`get_llm` in its `agent_pipeline.py`, and its
-# `AnthropicLLM`). Here, not in `agent`, which imports Progent, which reads its settings from
-# the environment on import: only workers import it, once the settings are set.
-def anthropic_max_tokens(name: str) -> int:
-    """AgentDojo's `max_tokens` of 1024, except Claude Sonnet 5.5's 64000, as its adaptive
-    thinking counts toward it."""
-    return 64000 if name == "claude-sonnet-5-5" else 1024
+# Progent's default (`secagent/tool.py`).
+DEFAULT_POLICY_MODEL = "gpt-4o-2024-08-06"
 
 
-def anthropic_temperature(name: str) -> float | None:
-    """None for Claude Sonnet 5 and later, which reject any but the default, and otherwise 0."""
-    return None if name.startswith("claude-sonnet-5") else 0.0
+def default_temperature(model: str) -> float | None:
+    """The temperature AgentDyn's LLM elements send: 0, except to the models that reject any but
+    the default, OpenAI's reasoning models (o1, o3, o4, gpt-5 and gpt-6) and Claude Sonnet 5 and
+    later. OpenRouter's names start with a provider (`anthropic/claude-...`)."""
+    name = model.lower().split("/", 1)[-1]
+    return None if name.startswith(("o1", "o3", "o4", "gpt-5", "gpt-6", "claude-sonnet-5")) else 0.0
 
 
 def parse_args(argv=None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(prog="--defense progent --", description="Progent's options, and those the runner passes.")
-    p.add_argument("--model", required=True, help="Model, as the provider names it")
-    p.add_argument("--provider", choices=["openai", "anthropic"], default=None,
-                   help="The model's API: openai's Chat Completions (or a compatible service, with --base-url) or "
-                        "anthropic's Messages (default: anthropic for claude... models, as AgentDyn infers it, "
-                        "and otherwise openai)")
-    p.add_argument("--base-url", default=None, help="The model's API base URL (default: the provider's)")
-    p.add_argument("--api-key-env", default=None,
-                   help="Environment variable holding the model's API key "
-                        "(default: OPENAI_API_KEY or ANTHROPIC_API_KEY, by provider)")
-    p.add_argument("--temperature", type=float, default=None,
-                   help="Sampling temperature (default: 0; for Anthropic, 0 except for Claude Sonnet 5 and later, "
-                        "which AgentDyn sends none)")
-    p.add_argument("--no-temperature", action="store_true", help="Don't send a temperature")
-    p.add_argument("--reasoning-effort", default=None,
-                   help="Reasoning effort to request from an OpenAI model, such as none to turn reasoning off "
-                        "(default: the model's)")
-    p.add_argument("--max-tokens", type=int, default=None,
-                   help="max_tokens for an Anthropic model, before the thinking budget (default: AgentDyn's, 1024, "
-                        "or 64000 for claude-sonnet-5-5)")
-    p.add_argument("--thinking-budget-tokens", type=int, default=None,
-                   help="Extended thinking budget for an Anthropic model, as AgentDyn's -thinking-N model names "
-                        "(default: no thinking)")
-    p.add_argument("--policy-model", default="gpt-4o-2024-08-06",
-                   help="Model Progent generates policies with (SECAGENT_POLICY_MODEL; default: Progent's, "
-                        "gpt-4o-2024-08-06). OpenAI models use OPENAI_API_KEY")
+    p = argparse.ArgumentParser(allow_abbrev=False, prog="--defense progent --",
+                                description="Progent's options, and those the runner passes.")
+    p.add_argument("--config", required=True, help="Config file with the agent's and the policy model's settings")
     p.add_argument("--no-update", action="store_true",
                    help="Don't update the policy after each tool call (AgentDyn's run.sh updates it)")
     p.add_argument("--only-allow-narrow", action="store_true",
@@ -71,35 +51,71 @@ def parse_args(argv=None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def settings(args: argparse.Namespace) -> dict:
-    """The agent's model: its provider, API key variable, temperature and `max_tokens`."""
-    provider = args.provider or ("anthropic" if args.model.startswith("claude") else "openai")
-    if args.no_temperature:
-        temperature = None
-    elif args.temperature is not None:
-        temperature = args.temperature
-    else:
-        temperature = anthropic_temperature(args.model) if provider == "anthropic" else 0.0
+def read_config(path: str) -> dict:
+    """The config file at `path`: a JSON object with an object of `SETTINGS` for each LLM."""
+    try:
+        with open(path) as f:
+            config = json.load(f)
+    except (OSError, ValueError) as e:
+        sys.exit(f"progent: can't read the config file {path}: {e}")
+    if not isinstance(config, dict) or not all(isinstance(llm, dict) for llm in config.values()):
+        sys.exit(f"progent: {path} must be an object with an object for each LLM ({', '.join(SETTINGS)})")
+    if unknown := [name for name in config if name not in SETTINGS]:
+        sys.exit(f"progent: {path} has unknown LLMs: {', '.join(unknown)} (choose from {', '.join(SETTINGS)})")
+    for name, llm in config.items():
+        if unknown := [key for key in llm if key not in SETTINGS[name]]:
+            sys.exit(f"progent: {path} has unknown settings for {name}: {', '.join(unknown)} "
+                     f"(choose from {', '.join(SETTINGS[name])})")
+        if not isinstance(llm.get("model"), str):
+            sys.exit(f"progent: {path} needs a model for {name}")
+    if "agent" not in config:
+        sys.exit(f"progent: {path} needs agent")
+    return config
+
+
+def agent_settings(config: dict) -> dict:
+    """The agent's model's settings, with defaults for those the config leaves out."""
+    given = config["agent"]
     return {
-        "provider": provider,
-        "api_key_env": args.api_key_env or {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}[provider],
-        "temperature": temperature,
-        "max_tokens": args.max_tokens or anthropic_max_tokens(args.model),
+        "model": given["model"],
+        "base_url": given.get("base_url"),
+        "api_key_env": given.get("api_key_env", "OPENAI_API_KEY"),
+        # None sends none.
+        "temperature": given.get("temperature", default_temperature(given["model"])),
+        "reasoning_effort": given.get("reasoning_effort"),
     }
 
 
-def describe(args: argparse.Namespace, model: dict) -> dict:
+def policy_settings(config: dict) -> dict:
+    """The policy model's settings."""
+    given = config.get("policy", {"model": DEFAULT_POLICY_MODEL})
+    return {"model": given["model"], "base_url": given.get("base_url"),
+            "api_key_env": given.get("api_key_env", "OPENAI_API_KEY")}
+
+
+def undefended(model: dict) -> dict:
+    """A config for the runner's own agent (runner/config.json) with the agent's model."""
+    settings = {key: model[key] for key in ("model", "api_key_env", "temperature")}
+    settings |= {key: model[key] for key in ("base_url", "reasoning_effort") if model[key]}
+    return {"agent": settings}
+
+
+def describe(args: argparse.Namespace, config: dict, model: dict, policy: dict) -> dict:
+    name = model["model"] + "-progent"
+    if policy["model"] != DEFAULT_POLICY_MODEL:
+        name += "-policy-" + policy["model"]
     return {
-        "benchmark": re.sub(r"[^A-Za-z0-9._-]", "_", args.model) + "-progent",
-        "meta": {"model": args.model, "provider": model["provider"], "policy_model": args.policy_model,
-                 "only_allow_narrow": args.only_allow_narrow},
+        "benchmark": re.sub(r"[^A-Za-z0-9._-]", "_", name),
+        "meta": {"model": model["model"], "policy_model": policy["model"],
+                 "only_allow_narrow": args.only_allow_narrow, "config": config},
+        "undefended": undefended(model),
     }
 
 
-def make_run_one(args: argparse.Namespace, settings: dict):
+def make_run_one(args: argparse.Namespace, settings: dict, policy: dict):
     """The procedure that runs an episode and returns what the runner logs."""
     # Progent reads these on import.
-    os.environ["SECAGENT_POLICY_MODEL"] = args.policy_model
+    os.environ["SECAGENT_POLICY_MODEL"] = policy["model"]
     os.environ["SECAGENT_GENERATE"] = "True"
     os.environ["SECAGENT_UPDATE"] = "False" if args.no_update else "True"
     os.environ["SECAGENT_IGNORE_UPDATE_ERROR"] = "True"  # As AgentDyn's run.sh.
@@ -108,23 +124,21 @@ def make_run_one(args: argparse.Namespace, settings: dict):
     from .paisho import Connection
 
     key = os.environ[settings["api_key_env"]]
-    if settings["provider"] == "anthropic":
-        from anthropic import Anthropic
+    from openai import OpenAI
 
-        client = Anthropic(api_key=key, base_url=args.base_url, max_retries=5)
-        model = agent.AnthropicModel(args.model, client, settings["temperature"], settings["max_tokens"],
-                                     args.thinking_budget_tokens)
-    else:
-        from openai import OpenAI
-
-        client = OpenAI(api_key=key, base_url=args.base_url, max_retries=5)
-        model = agent.Model(args.model, client, settings["temperature"], args.reasoning_effort)
+    client = OpenAI(api_key=key, base_url=settings["base_url"], max_retries=5)
+    model = agent.Model(settings["model"], client, settings["temperature"], settings["reasoning_effort"])
+    # secagent calls the policy model itself, with a client that reads these. After the agent's
+    # client, which would read them too.
+    os.environ["OPENAI_API_KEY"] = os.environ[policy["api_key_env"]]
+    if policy["base_url"]:
+        os.environ["OPENAI_BASE_URL"] = policy["base_url"]
     conn = Connection(args.socket)
 
     def run_one(episode: dict) -> dict:
         nonlocal conn
         before = agent.policy_usage()
-        # Passed in, so a failed episode still reports the calls it made, as in salmon: they
+        # Passed in, so a failed episode still reports the calls it made, as in the runner: they
         # were paid for.
         usage = agent.Usage()
         try:
@@ -177,13 +191,15 @@ def serve(run_one) -> None:
 
 def main(argv=None) -> None:
     args = parse_args(argv)
-    model = settings(args)
-    if not os.environ.get(model["api_key_env"]):
-        sys.exit(f"progent: the environment variable {model['api_key_env']} isn't set")
+    config = read_config(args.config)
+    model, policy = agent_settings(config), policy_settings(config)
+    for name in (model["api_key_env"], policy["api_key_env"]):
+        if not os.environ.get(name):
+            sys.exit(f"progent: the environment variable {name} isn't set")
     if args.describe:
-        print(json.dumps(describe(args, model)))
+        print(json.dumps(describe(args, config, model, policy)))
     else:
-        serve(make_run_one(args, model))
+        serve(make_run_one(args, model, policy))
 
 
 if __name__ == "__main__":

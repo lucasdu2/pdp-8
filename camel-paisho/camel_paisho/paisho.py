@@ -1,5 +1,5 @@
 """A client for paisho's socket protocol: newline-delimited JSON, one response per request
-(see `paisho/src/server.rs`). A port of salmon's `paisho.rkt`."""
+(see `paisho/src/server.rs`). A port of the runner's `paisho.rkt`."""
 
 import json
 import socket

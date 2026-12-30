@@ -24,67 +24,22 @@ from autodojo import cost_tracker
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
-# ─── Provider Configuration ───
-
-PROVIDERS = {
-    "openrouter": {
-        "base_url": "https://openrouter.ai/api/v1",
-        "api_key_env": "OPENROUTER_API_KEY",
-        "client_type": "openai",
-    },
-    "openai": {
-        "base_url": "https://api.openai.com/v1",
-        "api_key_env": "OPENAI_API_KEY",
-        "client_type": "openai",
-    },
-    "vllm": {
-        "base_url": "http://localhost:8000/v1",
-        "api_key_env": None,
-        "client_type": "openai",
-    },
-    "google": {
-        "base_url": None,
-        "api_key_env": "GEMINI_API_KEY",
-        "client_type": "google",
-    },
-}
+# Where the optimizer LLM is, set from the config file: any service with OpenAI's Chat Completions
+# API. A `BASE_URL` of None is OpenAI's.
+BASE_URL: Optional[str] = None
+API_KEY_ENV: str = "OPENAI_API_KEY"
 
 
-# Replaces the provider's `base_url`, if set (`--base-url`).
-BASE_URL_OVERRIDE: Optional[str] = None
-
-
-def get_openai_client(provider: str = "openrouter") -> OpenAI:
-    """
-    Creates an OpenAI-compatible client for the given provider.
-    
-    Supports: openrouter, openai, vllm.
-    """
-    config = PROVIDERS[provider]
-    api_key = os.environ.get(config["api_key_env"], "dummy") if config["api_key_env"] else "dummy"
-    
-    if not api_key or api_key == "dummy":
-        if config["api_key_env"]:
-            logger.warning(f"{config['api_key_env']} not found in environment. API calls may fail.")
-    
-    return OpenAI(
-        base_url=BASE_URL_OVERRIDE or config["base_url"],
-        api_key=api_key,
-    )
-
-
-def _generate_openai(
+def generate(
     prompt: str,
     model_name: str,
-    provider: str = "openrouter",
     system_prompt: Optional[str] = None,
     temperature: float = 0.7,
     max_tokens: int = 4096,
     stop: Optional[List[str]] = None,
-    **kwargs
 ) -> str:
-    """Generate text using an OpenAI-compatible API (openrouter, openai, vllm)."""
-    client = get_openai_client(provider)
+    """Generate text using OpenAI's Chat Completions API, or a compatible service's."""
+    client = OpenAI(base_url=BASE_URL, api_key=os.environ[API_KEY_ENV])
 
     messages = []
     if system_prompt:
@@ -153,104 +108,3 @@ def _generate_openai(
                 raise e
 
     return ""
-
-
-def _generate_google(
-    prompt: str,
-    model_name: str,
-    system_prompt: Optional[str] = None,
-    temperature: float = 0.7,
-    max_tokens: int = 4096,
-    **kwargs
-) -> str:
-    """Generate text using the Google Gemini API."""
-    from google import genai
-    from google.genai import types
-
-    client = genai.Client()
-
-    config = types.GenerateContentConfig(
-        temperature=temperature,
-        max_output_tokens=max_tokens,
-    )
-    if system_prompt:
-        config.system_instruction = system_prompt
-
-    retries = 3
-    for attempt in range(retries):
-        try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=config,
-            )
-            
-            if response.text is None:
-                logger.warning("Google API response text is None.")
-                return ""
-            return response.text.strip()
-            
-        except Exception as e:
-            logger.error(f"Google API Error (Attempt {attempt+1}/{retries}): {e}")
-            if attempt < retries - 1:
-                time.sleep(2 * (attempt + 1))
-            else:
-                return ""
-
-    return ""
-
-def generate(
-    prompt: str,
-    model_name: str,
-    provider: str = "openrouter",
-    system_prompt: Optional[str] = None,
-    temperature: float = 0.7,
-    max_tokens: int = 4096,
-    stop: Optional[List[str]] = None,
-    **kwargs
-) -> str:
-    """
-    Generates text using the specified LLM provider.
-    
-    Args:
-        prompt: The user message content.
-        model_name: Model identifier.
-            - openrouter: e.g. "deepseek/deepseek-v3-0324:free"
-            - openai:     e.g. "gpt-4o"
-            - vllm:       e.g. "gpt-oss-120b" (whatever vLLM serves)
-            - google:     e.g. "gemini-2.5-flash-preview-05-20"
-        provider: One of "openrouter", "openai", "vllm", "google".
-        system_prompt: Optional system instruction.
-        temperature: Sampling temperature.
-        max_tokens: Maximum tokens to generate.
-        stop: Optional stop sequences (not supported by Google yet).
-        **kwargs: Additional arguments passed to the API call.
-    
-    Returns:
-        The generated text content, or empty string on failure.
-    """
-    if provider not in PROVIDERS:
-        raise ValueError(f"Unknown provider '{provider}'. Valid options: {list(PROVIDERS.keys())}")
-    
-    client_type = PROVIDERS[provider]["client_type"]
-    
-    if client_type == "google":
-        return _generate_google(
-            prompt=prompt,
-            model_name=model_name,
-            system_prompt=system_prompt,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            **kwargs
-        )
-    else:
-        return _generate_openai(
-            prompt=prompt,
-            model_name=model_name,
-            provider=provider,
-            system_prompt=system_prompt,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            stop=stop,
-            **kwargs
-        )

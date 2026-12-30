@@ -1,0 +1,8 @@
+{
+  "privileged_llm": {
+    "model": "gpt-4o-2024-08-06"
+  },
+  "quarantined_llm": {
+    "model": "gpt-4o-2024-08-06"
+  }
+}

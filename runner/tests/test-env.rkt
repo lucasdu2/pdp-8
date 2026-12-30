@@ -5,7 +5,7 @@
          "../env.rkt")
 
 (define (env-file contents)
-  (define path (make-temporary-file "salmon-env-~a"))
+  (define path (make-temporary-file "runner-env-~a"))
   (display-to-file contents path #:exists 'truncate)
   path)
 
@@ -28,12 +28,12 @@
   (delete-file path))
 
 (test-case "the shell's variables override the file's"
-  (define path (env-file "SALMON_TEST_SET=from-file\nSALMON_TEST_UNSET=from-file\n"))
+  (define path (env-file "RUNNER_TEST_SET=from-file\nRUNNER_TEST_UNSET=from-file\n"))
   (parameterize ([current-environment-variables
                   (environment-variables-copy (current-environment-variables))])
-    (putenv "SALMON_TEST_SET" "from-shell")
-    (environment-variables-set! (current-environment-variables) #"SALMON_TEST_UNSET" #f)
+    (putenv "RUNNER_TEST_SET" "from-shell")
+    (environment-variables-set! (current-environment-variables) #"RUNNER_TEST_UNSET" #f)
     (load-env-file! path)
-    (check-equal? (getenv "SALMON_TEST_SET") "from-shell")
-    (check-equal? (getenv "SALMON_TEST_UNSET") "from-file"))
+    (check-equal? (getenv "RUNNER_TEST_SET") "from-shell")
+    (check-equal? (getenv "RUNNER_TEST_UNSET") "from-file"))
   (delete-file path))

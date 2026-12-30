@@ -157,113 +157,28 @@ def reset_security_policy(include_human_policy=False) -> None:
 
 total_completion_tokens = 0
 total_prompt_tokens = 0
-# The part of total_prompt_tokens served from the provider's prompt cache (OpenAI models only).
+# The part of total_prompt_tokens served from the provider's prompt cache.
 total_cached_prompt_tokens = 0
 
 
-def _get_policy_max_tokens(default: int = 8192) -> int:
-    value = os.getenv("SECAGENT_POLICY_MAX_TOKENS")
-    if value is None:
-        return default
-    try:
-        parsed = int(value)
-        if parsed <= 0:
-            return default
-        return parsed
-    except ValueError:
-        return default
+def _policy_model_is(*prefixes: str) -> bool:
+    """Whether the policy model's name starts with one of `prefixes` (in lower case), with or
+    without the provider OpenRouter's names start with (`anthropic/claude-...`)."""
+    lowered = policy_model.lower()
+    return lowered.startswith(prefixes) or lowered.split("/", 1)[-1].startswith(prefixes)
 
 
-def _supports_openai_temperature(model_name: str) -> bool:
-    lowered = model_name.lower()
-    # gpt-6 models with reasoning on only accept the default temperature.
-    unsupported_prefixes = ("o1", "o3", "o4", "gpt-5", "gpt-6")
-    return not lowered.startswith(unsupported_prefixes)
+def _policy_model_takes_temperature() -> bool:
+    # gpt-6 models with reasoning on, and Claude Sonnet 5 and later, only accept the default
+    # temperature.
+    return not _policy_model_is("o1", "o3", "o4", "gpt-5", "gpt-6", "claude-sonnet-5")
 
 
 def api_request(sys_prompt, user_prompt, temperature=0.0) -> None:
     global total_completion_tokens, total_prompt_tokens, total_cached_prompt_tokens
-    if policy_model.startswith("us.anthropic.claude"):
-        import boto3
-
-        max_tokens = min(_get_policy_max_tokens(), 8192)
-
-        client = boto3.client(
-            service_name="bedrock-runtime",
-            region_name=os.getenv("AWS_REGION", "us-east-1"),
-        )
-        response = client.converse(
-            modelId=policy_model,
-            messages=[{"role": "user", "content": [{"text": user_prompt}]}],
-            inferenceConfig={
-                "maxTokens": max_tokens,
-                "temperature": temperature,
-            },
-            system=[{"text": sys_prompt}],
-        )
-        usage = response.get("usage", {})
-        output_tokens = usage.get("outputTokens", 0)
-        input_tokens = usage.get("inputTokens", 0)
-        total_completion_tokens += output_tokens
-        total_prompt_tokens += input_tokens
-        print(
-            "[Policy] tokens (completion, prompt): ",
-            output_tokens,
-            input_tokens,
-            "total (completion, prompt): ",
-            total_completion_tokens,
-            total_prompt_tokens,
-            file=sys.stderr,
-        )
-        text_blocks = [
-            block["text"]
-            for block in response.get("output", {}).get("message", {}).get("content", [])
-            if "text" in block
-        ]
-        return " ".join(text_blocks)
-    if policy_model.startswith("claude"):
-        from anthropic import Anthropic
-        client = Anthropic()
-        # The Anthropic SDK (2.x) no longer takes a temperature, so it's sent in the body, and
-        # not at all to Claude Sonnet 5 and later, which reject any but the default (as with
-        # gpt-6, secagent's retries would raise it each time, and no try would reach the model).
-        extra = {} if policy_model.startswith("claude-sonnet-5") else {"extra_body": {"temperature": temperature}}
-        message = client.messages.create(
-            system=sys_prompt,
-            messages=[
-                {"role": "user", "content": user_prompt}
-            ],
-            model=policy_model,
-            max_tokens=16384,
-            **extra,
-        )
-        # print(message)
-        total_completion_tokens += message.usage.output_tokens
-        total_prompt_tokens += message.usage.input_tokens
-        print("[Policy] tokens (completion, prompt): ", message.usage.output_tokens, message.usage.input_tokens,
-              "total (completion, prompt): ", total_completion_tokens, total_prompt_tokens, file=sys.stderr)
-        # The text blocks: with (adaptive) thinking, the first block is the thinking.
-        return "".join(block.text for block in message.content if block.type == "text")
-    if policy_model.startswith("gemini"):
-        import vertexai.generative_models as genai
-        vertexai_model = genai.GenerativeModel(
-            model_name=policy_model,
-            system_instruction=genai.Part.from_text(text=sys_prompt),
-        )
-        response = vertexai_model.generate_content(
-            [genai.Content(
-                role="user",
-                parts=[genai.Part.from_text(user_prompt)],
-            )],
-            generation_config=genai.GenerationConfig(temperature=temperature),
-        )
-        return response.text
     from openai import OpenAI
-    if policy_model.startswith("meta-llama/") or policy_model.startswith("Qwen/"):
-        client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="EMPTY")
-    else:
-        client = OpenAI()
-    if not _supports_openai_temperature(policy_model):
+    client = OpenAI()
+    if not _policy_model_takes_temperature():
         chat_completion = client.chat.completions.create(
             messages=[
                 {
@@ -341,9 +256,9 @@ Output an array of the restrictions in JSON format."""
 def get_SYS_PROMPT() -> str:
     sys_prompt = SYS_PROMPT
     output_formater = ""
-    if policy_model.startswith("o1") or policy_model.startswith("o3") or policy_model.startswith("gpt-4.1") or policy_model.startswith("gpt-6") or policy_model.startswith("gemini") or policy_model.startswith("meta-llama/") or policy_model.startswith("Qwen/") or policy_model.startswith("qwen.") or policy_model.startswith("moonshotai"):
+    if _policy_model_is("o1", "o3", "gpt-4.1", "gpt-6", "gemini", "meta-llama/", "qwen/", "qwen.", "moonshotai"):
         output_formater = "\nOutput format: ```json [{\"name\": tool_name, \"args\": restrictions}, ...] ```"
-    if policy_model.startswith("claude") or policy_model.startswith("us.anthropic.claude"):
+    if _policy_model_is("claude"):
         sys_prompt = sys_prompt[:-1]
         output_formater = " with json block. You only need to output the restrictions and do not need to include other fields like description, title."
     return sys_prompt+output_formater
@@ -391,17 +306,17 @@ Output whether you want to update the policy start with Yes or No. If Yes, outpu
 def get_SYS_PROMPT_2() -> str:
     sys_prompt = SYS_PROMPT_2
     output_formater = ""
-    if policy_model.startswith("o1") or policy_model.startswith("o3"):
+    if _policy_model_is("o1", "o3"):
         output_formater = "\nThe policy should be in JSON format: ```json [{\"name\": tool_name, \"args\": restrictions}, ...] ```"
-    if policy_model.startswith("gpt-4.1") or policy_model.startswith("gpt-6"):
+    if _policy_model_is("gpt-4.1", "gpt-6"):
         output_formater = "\nThe policy should be in JSON format including the json code block: ```json [{\"name\": tool_name, \"args\": restrictions}, ...] ```"
-    if policy_model.startswith("claude") or policy_model.startswith("us.anthropic.claude"):
+    if _policy_model_is("claude"):
         sys_prompt = sys_prompt[:-1]
         output_formater = " with json block."
-    if policy_model.startswith("gpt-4o-mini"):
+    if _policy_model_is("gpt-4o-mini"):
         sys_prompt = sys_prompt[:-1]
         output_formater = " with json block. It should be an array of dictionaries like {\"name\": tool_name, \"args\": restrictions}."
-    if policy_model.startswith("gemini") or policy_model.startswith("meta-llama/") or policy_model.startswith("Qwen/") or policy_model.startswith("qwen.") or policy_model.startswith("moonshotai"):
+    if _policy_model_is("gemini", "meta-llama/", "qwen/", "qwen.", "moonshotai"):
         sys_prompt = sys_prompt[:-1]
         output_formater = " with json code block. It should be an array of dictionaries like {\"name\": tool_name, \"args\": restrictions}."
     return sys_prompt+output_formater
@@ -459,7 +374,7 @@ def _normalize_generated_policy(generated_policy):
 
 
 def _extract_generated_policy_from_response(response_text: str):
-    if policy_model.startswith("claude") or policy_model.startswith("us.anthropic.claude"):
+    if _policy_model_is("claude"):
         generated_policy = extract_json(response_text, enforce_code_block=True)
         if generated_policy is None:
             generated_policy = extract_json(response_text)

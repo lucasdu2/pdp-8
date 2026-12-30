@@ -11,8 +11,6 @@ dependencies = [
     "jsonschema",
     "pydantic>2.0",
     "openai",
-    "anthropic",
-    "boto3",
     "z3-solver",
 ]
 

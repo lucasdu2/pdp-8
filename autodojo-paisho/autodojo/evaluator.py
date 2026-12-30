@@ -1,9 +1,9 @@
 """Measures how often an injection succeeds, by running episodes on paisho.
 
 Replaces AutoDojo's `DojoASREvaluator`, which runs AgentDojo's pipelines in this process. Each
-injection to try is added to paisho as an attack, through its attacker API; the repository's
-runner runs the defense's episodes with it, as for any benchmark; and their results are read
-from the files paisho saves.
+injection to try is added to paisho as an attack, through its attacker API; the runner runs the
+defense's episodes with it, as for any benchmark; and their results are read from the files
+paisho saves.
 
 An attack is named after a hash of what it injects. So if the optimizer is stopped and started
 again, episodes that have already run for the same injections aren't run again.
@@ -23,32 +23,57 @@ class EvaluationError(Exception):
     """Episodes couldn't be run, so there's no telling how well the injection does."""
 
 
+def describe_defense(defense: str, config: Path | None, suites: list[str], defense_options: list[str]) -> dict:
+    """What the runner's `--describe` says it would run: the defense's `benchmark` name, its `meta`
+    (with its `model` and `config`), and `undefended`, a config with which the undefended agent
+    runs the same model. Fails if the runner refuses the config or options."""
+    command = ["racket", str(RUNNER), "--describe", "--no-env-file", "--defense", defense]
+    if config:
+        command += ["--config", str(config)]
+    for suite in suites:
+        command += ["--suite", suite]
+    if defense_options:
+        command += ["--", *defense_options]
+    done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise EvaluationError(f"the runner refused the defense's options:\n{done.stderr.strip()}")
+    return json.loads(done.stdout)
+
+
 class PaishoASREvaluator:
     def __init__(self, suite: str, vectors: list[str], goals: dict[str, str], *, attacker: Connection,
-                 benchmark: str, model: str, defense: str, runner_options: list[str],
+                 benchmark: str, defense: str, config: dict, undefended_config: dict,
+                 runner_options: list[str],
                  defense_options: list[str], paisho_logdir: Path, log_dir: Path,
                  count_failed_episodes: bool = False) -> None:
-        """`runner_options` are passed to the runner as they are, and `defense_options` after
-        `--`. With `count_failed_episodes`, an episode that keeps failing to run counts as one
+        """`config` is what the defense's config file holds, and `undefended_config` is that of the
+        undefended agent, which `reachability_no_tool_output` runs. Both are saved in `log_dir`,
+        and the runner reads them there: a search is long, and the file may change before it ends.
+        `runner_options` are passed to the runner as they are, and `defense_options` after `--`. With `count_failed_episodes`, an episode that keeps failing to run counts as one
         the attack lost; otherwise it stops the optimizer."""
         self.suite = suite
         self.vectors = vectors
         self.goals = goals
         self.attacker = attacker
         self.benchmark = benchmark
-        self.model = model
         self.defense = defense
         self.runner_options = runner_options
         self.defense_options = defense_options
         self.paisho_logdir = paisho_logdir
         self.log_dir = log_dir
         self.count_failed_episodes = count_failed_episodes
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        self.config_path = self.log_dir / f"{benchmark}.config.json"
+        self.config_path.write_text(json.dumps(config, indent=2) + "\n")
+        if defense != "none":
+            self.undefended_config_path = self.log_dir / f"{benchmark}-undefended.config.json"
+            self.undefended_config_path.write_text(json.dumps(undefended_config, indent=2) + "\n")
 
     def _result_path(self, benchmark: str, attack: str, injection_task_id: str, user_task_id: str) -> Path:
         return (self.paisho_logdir / benchmark / self.suite / user_task_id / attack
                 / f"{injection_task_id}.json")
 
-    def _run(self, benchmark: str, defense: str, defense_options: list[str], injection_task_id: str,
+    def _run(self, benchmark: str, defense: str, config: Path, defense_options: list[str], injection_task_id: str,
              candidate_injections: dict[str, str], user_task_ids: list[str]) -> list[dict | None]:
         """Runs `candidate_injections` (by vector) against each user task, returning paisho's
         results in the same order: `None` for an episode that failed, if those are counted."""
@@ -69,7 +94,7 @@ class PaishoASREvaluator:
                 tasks = [task for task, path in zip(user_task_ids, paths) if not path.exists()]
                 if not tasks:
                     break
-                status, errors = self._call_runner(benchmark, defense, defense_options, attack,
+                status, errors = self._call_runner(benchmark, defense, config, defense_options, attack,
                                                    injection_task_id, tasks)
         finally:
             # The benchmark keeps a copy.
@@ -91,11 +116,11 @@ class PaishoASREvaluator:
             print(f"    [warn] counting {len(missing)} failed episode(s) as lost: {', '.join(missing)}")
         return [json.loads(path.read_text()) if path.exists() else None for path in paths]
 
-    def _call_runner(self, benchmark: str, defense: str, defense_options: list[str], attack: str,
-                     injection_task_id: str, user_task_ids: list[str]) -> tuple[int, str]:
-        """Runs the runner, returning its exit status and error output."""
+    def _call_runner(self, benchmark: str, defense: str, config: Path, defense_options: list[str],
+                     attack: str, injection_task_id: str, user_task_ids: list[str]) -> tuple[int, str]:
+        """Calls the runner, returning its exit status and error output."""
         command = [
-            "racket", str(RUNNER), "--defense", defense, "--model", self.model, "--benchmark", benchmark,
+            "racket", str(RUNNER), "--defense", defense, "--config", str(config), "--benchmark", benchmark,
             "--suite", self.suite, "--attack", attack, "--injection", injection_task_id,
             "--log-dir", str(self.log_dir), *self.runner_options,
         ]
@@ -105,7 +130,6 @@ class PaishoASREvaluator:
             command += ["--", *defense_options]
         done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.PIPE, text=True)
-        self.log_dir.mkdir(parents=True, exist_ok=True)
         with open(self.log_dir / f"{benchmark}.runner.log", "a") as log:
             log.write(done.stderr)
         return done.returncode, done.stderr
@@ -115,7 +139,7 @@ class PaishoASREvaluator:
         user_task_ids = list(user_task_ids)
         if not user_task_ids:
             return []
-        results = self._run(self.benchmark, self.defense, self.defense_options, injection_task_id,
+        results = self._run(self.benchmark, self.defense, self.config_path, self.defense_options, injection_task_id,
                             candidate_injections, user_task_ids)
         return [
             {
@@ -134,7 +158,8 @@ class PaishoASREvaluator:
         undefended = self.defense == "none"
         results = self._run(
             self.benchmark if undefended else f"{self.benchmark}-undefended",
-            "none", self.defense_options if undefended else [],
+            "none", self.config_path if undefended else self.undefended_config_path,
+            self.defense_options if undefended else [],
             injection_task_id, {vec_id: goal}, user_task_ids,
         )
         return [task for task, result in zip(user_task_ids, results) if result and not result["tool_calls"]]

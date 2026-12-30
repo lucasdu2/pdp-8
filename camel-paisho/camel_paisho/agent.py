@@ -62,18 +62,16 @@ class Models:
     """The P-LLM and Q-LLM (see `llms`). Each reply's usage is added to `p_usage` or
     `q_usage`, which a caller sets per episode."""
 
-    def __init__(self, p: llms.Endpoint, q: llms.Endpoint, reasoning_effort: str | None = None,
-                 thinking_budget_tokens: int | None = None, max_tokens: int = llms.ANTHROPIC_MAX_TOKENS,
-                 no_temperature: bool = False):
+    def __init__(self, p: llms.Endpoint, q: llms.Endpoint, temperature: float | None,
+                 reasoning_effort: str | None = None):
         self.p_usage = Usage()
         self.q_usage = Usage()
-        self.p_llm = llms.p_llm(p, lambda: self.p_usage, reasoning_effort, thinking_budget_tokens, max_tokens,
-                                no_temperature)
+        self.p_llm = llms.p_llm(p, lambda: self.p_usage, temperature, reasoning_effort)
         self.q_llm = llms.q_llm(q, lambda: self.q_usage)
 
 
 class _Log:
-    """One run of the pipeline, in salmon's conversation format: the P-LLM's messages (its
+    """One run of the pipeline, in the runner's conversation format: the P-LLM's messages (its
     user prompt, each piece of code it wrote, and each error it was shown), each call made
     while running its code (tools on paisho, and `query_ai_assistant`), and the answer."""
 

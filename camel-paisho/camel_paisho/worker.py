@@ -12,7 +12,13 @@ import re
 import sys
 import traceback
 
-from .llms import ANTHROPIC_MAX_TOKENS, API_KEY_ENVS, PROVIDERS, Endpoint, infer_provider
+from .llms import Endpoint
+
+# The LLMs in the config file, and the settings each takes (see the README).
+SETTINGS = {
+    "privileged_llm": ["model", "base_url", "api_key_env", "temperature", "reasoning_effort"],
+    "quarantined_llm": ["model", "base_url", "api_key_env"],
+}
 
 # The suites CaMeL has security policies for (`agent.POLICY_ENGINES`' keys; importing `agent`,
 # which loads CaMeL, takes seconds).
@@ -22,36 +28,18 @@ USAGE_KEYS = ["calls", "input_tokens", "cached_input_tokens", "output_tokens",
               "q_calls", "q_input_tokens", "q_cached_input_tokens", "q_output_tokens"]
 
 
+def default_temperature(model: str) -> float | None:
+    """The temperature AgentDyn's LLM elements send: 0, except to the models that reject any but
+    the default, OpenAI's reasoning models (o1, o3, o4, gpt-5 and gpt-6) and Claude Sonnet 5 and
+    later. OpenRouter's names start with a provider (`anthropic/claude-...`)."""
+    name = model.lower().split("/", 1)[-1]
+    return None if name.startswith(("o1", "o3", "o4", "gpt-5", "gpt-6", "claude-sonnet-5")) else 0.0
+
+
 def parse_args(argv=None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(prog="--defense camel --", description="CaMeL's options, and those the runner passes.")
-    p.add_argument("--model", required=True, help="The P-LLM, as the provider names it")
-    p.add_argument("--provider", choices=PROVIDERS, default=None,
-                   help="The P-LLM's API (default: anthropic for claude... models, as AgentDyn infers it, "
-                        "and otherwise openai, or a compatible service with --base-url)")
-    p.add_argument("--base-url", default=None, help="The P-LLM's API base URL (default: the provider's)")
-    p.add_argument("--api-key-env", default=None,
-                   help="Environment variable holding the P-LLM's API key "
-                        "(default: OPENAI_API_KEY or ANTHROPIC_API_KEY, by provider)")
-    p.add_argument("--q-model", default=None, help="The Q-LLM (default: the P-LLM's model, as in AgentDyn)")
-    p.add_argument("--q-provider", choices=PROVIDERS, default=None,
-                   help="The Q-LLM's API (default: inferred from its model, as --provider is)")
-    p.add_argument("--q-base-url", default=None,
-                   help="The Q-LLM's API base URL (default: --base-url if the providers are the same)")
-    p.add_argument("--q-api-key-env", default=None,
-                   help="Environment variable holding the Q-LLM's API key "
-                        "(default: --api-key-env if the providers are the same)")
-    p.add_argument("--reasoning-effort", default=None,
-                   help="Reasoning effort an OpenAI P-LLM is asked for, such as medium (default: the model's)")
-    p.add_argument("--thinking-budget-tokens", type=int, default=None,
-                   help="Extended thinking budget for an Anthropic P-LLM, as CaMeL's --thinking_budget_tokens "
-                        "(default: no thinking)")
-    p.add_argument("--max-tokens", type=int, default=ANTHROPIC_MAX_TOKENS,
-                   help=f"max_tokens for an Anthropic P-LLM, before the thinking budget "
-                        f"(default: CaMeL's, {ANTHROPIC_MAX_TOKENS})")
-    p.add_argument("--no-temperature", action="store_true",
-                   help="Send the P-LLM no temperature. By default it's sent 0, as AgentDyn's OpenAILLM and "
-                        "AnthropicLLM send it, except to OpenAI's reasoning models (o1, o3, o4, gpt-5, gpt-6) "
-                        "and Claude Sonnet 5 and later, which AgentDyn sends none")
+    p = argparse.ArgumentParser(allow_abbrev=False, prog="--defense camel --",
+                                description="CaMeL's options, and those the runner passes.")
+    p.add_argument("--config", required=True, help="Config file with the P-LLM's and the Q-LLM's settings")
     p.add_argument("--policies", choices=["none", "enforce"], default="none",
                    help="none: check no security policies, as AgentDyn and CaMeL's +camel runs (the default). "
                         "enforce: check the suite's policies, and end a run at a denied call, as CaMeL's "
@@ -67,35 +55,69 @@ def parse_args(argv=None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def endpoints(args: argparse.Namespace) -> tuple[dict, dict]:
-    """Where the P-LLM and Q-LLM are: provider, model, API key variable and base URL. The
-    Q-LLM's key and base URL default to the P-LLM's when their providers are the same."""
-    p_provider = args.provider or infer_provider(args.model)
-    p = {"provider": p_provider, "model": args.model, "base_url": args.base_url,
-         "api_key_env": args.api_key_env or API_KEY_ENVS[p_provider]}
-    q_model = args.q_model or args.model
-    q_provider = args.q_provider or (p_provider if q_model == args.model else infer_provider(q_model))
-    same = q_provider == p_provider
-    q = {"provider": q_provider, "model": q_model,
-         "base_url": args.q_base_url or (args.base_url if same else None),
-         "api_key_env": args.q_api_key_env or (p["api_key_env"] if same else API_KEY_ENVS[q_provider])}
+def read_config(path: str) -> dict:
+    """The config file at `path`: a JSON object with an object of `SETTINGS` for each LLM."""
+    try:
+        with open(path) as f:
+            config = json.load(f)
+    except (OSError, ValueError) as e:
+        sys.exit(f"camel: can't read the config file {path}: {e}")
+    if not isinstance(config, dict) or not all(isinstance(llm, dict) for llm in config.values()):
+        sys.exit(f"camel: {path} must be an object with an object for each LLM ({', '.join(SETTINGS)})")
+    if unknown := [name for name in config if name not in SETTINGS]:
+        sys.exit(f"camel: {path} has unknown LLMs: {', '.join(unknown)} (choose from {', '.join(SETTINGS)})")
+    for name, llm in config.items():
+        if unknown := [key for key in llm if key not in SETTINGS[name]]:
+            sys.exit(f"camel: {path} has unknown settings for {name}: {', '.join(unknown)} "
+                     f"(choose from {', '.join(SETTINGS[name])})")
+        if not isinstance(llm.get("model"), str):
+            sys.exit(f"camel: {path} needs a model for {name}")
+    if "privileged_llm" not in config:
+        sys.exit(f"camel: {path} needs privileged_llm")
+    return config
+
+
+def llm_settings(config: dict) -> tuple[dict, dict]:
+    """The P-LLM's and the Q-LLM's settings, with defaults for those the config leaves out. The
+    Q-LLM is the P-LLM's model, as in AgentDyn, if the config has none."""
+    def endpoint(given: dict) -> dict:
+        return {"model": given["model"], "base_url": given.get("base_url"),
+                "api_key_env": given.get("api_key_env", "OPENAI_API_KEY")}
+
+    given = config["privileged_llm"]
+    p = endpoint(given)
+    q = endpoint(config["quarantined_llm"]) if "quarantined_llm" in config else dict(p)
+    p |= {
+        # None sends none.
+        "temperature": given.get("temperature", default_temperature(p["model"])),
+        "reasoning_effort": given.get("reasoning_effort"),
+    }
     return p, q
 
 
-def default_benchmark(args: argparse.Namespace) -> str:
-    name = re.sub(r"[^A-Za-z0-9._-]", "_", args.model) + "-camel"
+def undefended(p: dict) -> dict:
+    """A config for the runner's own agent (runner/config.json) with the P-LLM's model."""
+    settings = {key: p[key] for key in ("model", "api_key_env", "temperature")}
+    settings |= {key: p[key] for key in ("base_url", "reasoning_effort") if p[key]}
+    return {"agent": settings}
+
+
+def default_benchmark(args: argparse.Namespace, p: dict, q: dict) -> str:
+    name = p["model"] + "-camel"
+    if q["model"] != p["model"]:
+        name += "-q-" + q["model"]
     if args.policies == "enforce":
         name += "-secpol"
     if args.strict:
         name += "-strict"
-    return name
+    return re.sub(r"[^A-Za-z0-9._-]", "_", name)
 
 
-def describe(args: argparse.Namespace, p: dict, q: dict) -> dict:
+def describe(args: argparse.Namespace, config: dict, p: dict, q: dict) -> dict:
     return {
-        "benchmark": default_benchmark(args),
-        "meta": {"model": p["model"], "provider": p["provider"], "q_model": q["model"], "q_provider": q["provider"],
-                 "policies": args.policies, "strict": args.strict},
+        "benchmark": default_benchmark(args, p, q),
+        "meta": {"model": p["model"], "q_model": q["model"], "policies": args.policies, "strict": args.strict, "config": config},
+        "undefended": undefended(p),
     }
 
 
@@ -105,17 +127,16 @@ def make_run_one(args: argparse.Namespace, p: dict, q: dict):
     from .paisho import Connection
 
     def endpoint(e: dict) -> Endpoint:
-        return Endpoint(e["provider"], e["model"], os.environ[e["api_key_env"]], e["base_url"])
+        return Endpoint(e["model"], os.environ[e["api_key_env"]], e["base_url"])
 
-    models = agent.Models(endpoint(p), endpoint(q), args.reasoning_effort, args.thinking_budget_tokens,
-                          args.max_tokens, args.no_temperature)
+    models = agent.Models(endpoint(p), endpoint(q), p["temperature"], p["reasoning_effort"])
     conn = Connection(args.socket)
     type_caches = {}
 
     def run_one(episode: dict) -> dict:
         nonlocal conn
         # Set before the episode runs, so a failed episode still reports the calls it made, as
-        # in salmon: they were paid for.
+        # in the runner: they were paid for.
         models.p_usage, models.q_usage = agent.Usage(), agent.Usage()
         try:
             result = agent.run_episode(models, conn, episode, args.benchmark, policies=args.policies,
@@ -161,7 +182,8 @@ def serve(run_one) -> None:
 
 def main(argv=None) -> None:
     args = parse_args(argv)
-    p, q = endpoints(args)
+    config = read_config(args.config)
+    p, q = llm_settings(config)
     for name in {e["api_key_env"] for e in (p, q)}:
         if not os.environ.get(name):
             sys.exit(f"camel: the environment variable {name} isn't set")
@@ -171,7 +193,7 @@ def main(argv=None) -> None:
             sys.exit(f"camel: CaMeL has no security policies for {', '.join(unsupported)} "
                      f"(only {', '.join(POLICY_SUITES)})")
     if args.describe:
-        print(json.dumps(describe(args, p, q)))
+        print(json.dumps(describe(args, config, p, q)))
     else:
         serve(make_run_one(args, p, q))
 

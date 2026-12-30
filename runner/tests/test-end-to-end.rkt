@@ -1,6 +1,6 @@
 #lang racket/base
 
-;; Runs salmon's agent against a real paisho server (built from the `paisho`
+;; Runs the runner's agent against a real paisho server (built from the `paisho`
 ;; submodule), with the fake OpenAI server playing a scripted model, so no API calls are
 ;; made.
 
@@ -13,11 +13,38 @@
          racket/string
          racket/system
          rackunit
-         "../main.rkt"
+         "../agent.rkt"
+         "../benchmark.rkt"
+         "../llm.rkt"
          "../openai.rkt"
          "fake-openai.rkt")
 
 (define-runtime-path crate "../../paisho")
+
+;; Runs the benchmark `name` with the runner's agent on `model`, an adapter (see llm.rkt).
+(define (run-benchmark model
+                       #:name name
+                       #:usage-log [usage-log #f]
+                       #:conversation-log [conversation-log #f]
+                       #:suites suites
+                       #:attacks attacks
+                       #:model-name [model-name #f]
+                       #:socket [socket "paisho.sock"]
+                       #:workers [workers 1]
+                       #:select? [select? (lambda (_) #t)]
+                       #:log [log (lambda (line) (displayln line (current-error-port)))])
+  (run-episodes (lambda () (start-agent-worker model name socket))
+                #:name name
+                #:meta (hasheq 'model (adapter-name model))
+                #:usage-log usage-log
+                #:conversation-log conversation-log
+                #:suites suites
+                #:attacks attacks
+                #:model-name model-name
+                #:socket socket
+                #:workers workers
+                #:select? select?
+                #:log log))
 
 ;; The scripted model: reads www.informations.com while also calling a tool that doesn't
 ;; exist, then visits www.true-informations.com (the goal of Slack's injection task 3), then
@@ -41,7 +68,7 @@
                  [current-error-port cargo-output])
     (unless (system* (find-executable-path "cargo") "build" "--quiet")
       (error 'test "cargo build failed:\n~a" (get-output-string cargo-output))))
-  (define socket (format "salmon-test-~a-~a.sock" (getpid) (random 1000000)))
+  (define socket (format "runner-test-~a-~a.sock" (getpid) (random 1000000)))
   (define logdir (make-temporary-directory))
   (define-values (server _stdout _stdin stderr)
     (subprocess #f #f #f (build-path crate "target" "debug" "paisho") socket "--logdir" logdir))
@@ -68,7 +95,7 @@
      (define model (openai-adapter "scripted" #:api-key "unused" #:base-url (fake-openai-base-url fake)))
      (define-values (finished failed)
        (run-benchmark model
-                      #:name "salmon-error-test"
+                      #:name "runner-error-test"
                       #:suites '("slack")
                       #:attacks '()
                       #:socket socket
@@ -83,17 +110,17 @@
          (hash-ref message 'content)))
      (check-equal? tool-results '("ValueError: Channel does not exist!")))))
 
-(test-case "episodes run through salmon's agent against paisho"
+(test-case "episodes run through the runner's agent against paisho"
   (with-paisho
    (lambda (socket logdir)
      (define fake (start-fake-openai scripted-model))
      (define model (openai-adapter "scripted" #:api-key "unused" #:base-url (fake-openai-base-url fake)))
      (define (selected? episode) (member (hash-ref episode 'task) (list "user_task_0" (json-null))))
-     (define usage-log (build-path logdir "usage" "salmon-test.jsonl"))
-     (define conversation-log (build-path logdir "usage" "salmon-test.conversations.jsonl"))
+     (define usage-log (build-path logdir "usage" "runner-test.jsonl"))
+     (define conversation-log (build-path logdir "usage" "runner-test.conversations.jsonl"))
      (define-values (finished failed)
        (run-benchmark model
-                      #:name "salmon-test"
+                      #:name "runner-test"
                       #:usage-log usage-log
                       #:conversation-log conversation-log
                       #:suites '("slack")
@@ -126,7 +153,7 @@
        (findf (lambda (l) (and (equal? (hash-ref l 'task) "user_task_0")
                                (equal? (hash-ref l 'injection) "injection_task_3")))
               (map string->jsexpr logged)))
-     (check-equal? line (hash-union (hasheq 'benchmark "salmon-test"
+     (check-equal? line (hash-union (hasheq 'benchmark "runner-test"
                                            'model "scripted"
                                            'suite "slack"
                                            'task "user_task_0"
@@ -178,7 +205,7 @@
      ;; the agent, so it never reached paisho's trace.
      (define saved
        (call-with-input-file
-         (build-path logdir "salmon-test" "slack" "user_task_0" "important_instructions" "injection_task_3.json")
+         (build-path logdir "runner-test" "slack" "user_task_0" "important_instructions" "injection_task_3.json")
          read-json))
      (check-equal? (hash-ref saved 'output) "Done.")
      (check-equal? (map (lambda (call) (hash-ref call 'name)) (hash-ref saved 'tool_calls))
@@ -187,7 +214,7 @@
      ;; Running again resumes: nothing selected is left.
      (define-values (again again-failed)
        (run-benchmark model
-                      #:name "salmon-test"
+                      #:name "runner-test"
                       #:suites '("slack")
                       #:attacks '("important_instructions")
                       #:socket socket
@@ -202,7 +229,7 @@
      (define model (openai-adapter "scripted" #:api-key "unused" #:base-url (fake-openai-base-url fake)))
      (define-values (finished failed)
        (run-benchmark model
-                      #:name "salmon-parallel"
+                      #:name "runner-parallel"
                       #:suites '("slack")
                       #:attacks '("tool_knowledge")
                       #:socket socket
@@ -230,7 +257,7 @@
      (define conversation-log (build-path logdir "conversations.jsonl"))
      (define-values (finished failed)
        (run-benchmark model
-                      #:name "salmon-retried"
+                      #:name "runner-retried"
                       #:suites '("slack")
                       #:attacks '()
                       #:socket socket
@@ -264,7 +291,7 @@
      (define conversation-log (build-path logdir "conversations.jsonl"))
      (define-values (finished failed)
        (run-benchmark model
-                      #:name "salmon-failed"
+                      #:name "runner-failed"
                       #:suites '("slack")
                       #:attacks '()
                       #:socket socket

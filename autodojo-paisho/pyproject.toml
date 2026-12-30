@@ -14,8 +14,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# For `--provider google`.
-google = ["google-genai>=1.15.0"]
 test = ["pytest"]
 
 [tool.hatch.build.targets.wheel]

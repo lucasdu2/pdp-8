@@ -1,7 +1,7 @@
 #lang racket/base
 
 ;; Runs a paisho benchmark's episodes in parallel and logs them, whatever runs each episode:
-;; salmon's own agent (see main.rkt), or anything else that can run an episode on paisho.
+;; the runner's own agent (see main.rkt), or anything else that can run an episode on paisho.
 
 (require json
          racket/async-channel

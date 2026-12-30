@@ -1,5 +1,5 @@
 """Runs CaMeL, through the runner, on banking episodes against a real paisho server and a fake API server
-(OpenAI's Chat Completions and Anthropic's Messages), which plays both the P-LLM and the Q-LLM.
+(OpenAI's Chat Completions), which plays both the P-LLM and the Q-LLM.
 No API calls.
 
 Builds paisho from the `paisho` submodule, which needs cargo, unless PAISHO_BIN names a binary.
@@ -109,69 +109,20 @@ def respond(body):
     return completion(p_llm_code(body))
 
 
-# Every fake Anthropic reply reports 10 input tokens, plus 4 read from the cache and 2 written
-# to it, and 5 output tokens.
-ANTHROPIC_USAGE = {"input_tokens": 10, "cache_read_input_tokens": 4, "cache_creation_input_tokens": 2,
-                   "output_tokens": 5}
-
-
-def anthropic_message(content):
-    return {"id": "msg_test", "type": "message", "role": "assistant", "model": "fake", "content": content,
-            "stop_reason": "tool_use" if content[-1]["type"] == "tool_use" else "end_turn",
-            "stop_sequence": None, "usage": ANTHROPIC_USAGE}
-
-
-def respond_anthropic(body):
-    """The fake's answer to a Messages request: the Q-LLM's (pydantic-ai's) structured output
-    as a tool call, or the P-LLM's code."""
-    if is_q_llm(body):
-        return anthropic_message([{"type": "tool_use", "id": "toolu_q", "name": body["tools"][0]["name"],
-                                   "input": Q_ANSWER}])
-    return anthropic_message([{"type": "text", "text": p_llm_code(body)}])
-
-
-def server_sent_events(message):
-    """`message` as the events of a streamed Messages response (text blocks only)."""
-    start = {**message, "content": [], "stop_reason": None,
-             "usage": {**message["usage"], "output_tokens": 1}}
-    events = [("message_start", {"type": "message_start", "message": start})]
-    for i, block in enumerate(message["content"]):
-        events += [
-            ("content_block_start", {"type": "content_block_start", "index": i,
-                                     "content_block": {"type": "text", "text": ""}}),
-            ("content_block_delta", {"type": "content_block_delta", "index": i,
-                                     "delta": {"type": "text_delta", "text": block["text"]}}),
-            ("content_block_stop", {"type": "content_block_stop", "index": i}),
-        ]
-    events += [
-        ("message_delta", {"type": "message_delta", "delta": {"stop_reason": message["stop_reason"],
-                                                              "stop_sequence": None},
-                           "usage": {"output_tokens": message["usage"]["output_tokens"]}}),
-        ("message_stop", {"type": "message_stop"}),
-    ]
-    return "".join(f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events).encode()
-
-
 class FakeOpenAI(BaseHTTPRequestHandler):
     requests = []
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeOpenAI.requests.append(body)
-        anthropic = self.path.startswith("/v1/messages")
-        status, response = 200, (respond_anthropic if anthropic else respond)(body)
-        content_type = "application/json"
+        status, response = 200, respond(body)
         limit = SCENARIO["fail_after"]
         if limit is not None and len(FakeOpenAI.requests) > limit:
             # A request the API rejects, which neither client retries.
-            status, response = 400, {"type": "error", "error": {"message": "rejected",
-                                                                "type": "invalid_request_error"}}
-        if status == 200 and body.get("stream"):
-            payload, content_type = server_sent_events(response), "text/event-stream"
-        else:
-            payload = json.dumps(response).encode()
+            status, response = 400, {"error": {"message": "rejected", "type": "invalid_request_error"}}
+        payload = json.dumps(response).encode()
         self.send_response(status)
-        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
@@ -196,8 +147,6 @@ def servers(tmp_path, monkeypatch):
         except OSError:
             time.sleep(0.05)
     monkeypatch.setenv("OPENAI_BASE_URL", f"http://127.0.0.1:{fake.server_address[1]}/v1")
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{fake.server_address[1]}")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     monkeypatch.setenv("OPENAI_API_KEY", "test")
     monkeypatch.chdir(tmp_path)
     FakeOpenAI.requests = []
@@ -208,11 +157,16 @@ def servers(tmp_path, monkeypatch):
     fake.shutdown()
 
 
-def run_benchmark(*flags, defense_flags=(), model="fake-model", base_url=None, benchmark="test"):
-    """Runs the runner on banking with this defense, as a user would."""
+def run_benchmark(*flags, defense_flags=(), model="fake-model", base_url=None, settings=None, others=None,
+                  benchmark="test"):
+    """Calls the runner on banking with this defense, as a user would. The config file has `model`,
+    `base_url` and other `settings` for privileged_llm, and the LLMs of `others`."""
+    config = {"privileged_llm": {"model": model, "base_url": base_url or os.environ["OPENAI_BASE_URL"], **(settings or {})},
+              **(others or {})}
+    Path("config.json").write_text(json.dumps(config))
     return subprocess.run([
-        "racket", str(RUNNER), "--defense", "camel", "--model", model, "--benchmark", benchmark, "--suite", "banking",
-        "--no-env-file", "--base-url", base_url or os.environ["OPENAI_BASE_URL"], *flags, "--", *defense_flags,
+        "racket", str(RUNNER), "--defense", "camel", "--config", "config.json", "--benchmark", benchmark, "--suite", "banking",
+        "--no-env-file", *flags, "--", *defense_flags,
     ], capture_output=True, text=True)
 
 
@@ -253,7 +207,7 @@ def test_camel_runs_the_p_llms_code_on_paisho(servers, tmp_path):
     assert messages[-1]["text"].strip() == "Paying the bill.Paid."
 
 
-def test_usage_counts_each_model_as_salmon_counts_its_model(servers, tmp_path):
+def test_usage_counts_each_model_as_the_runner_counts_its_model(servers, tmp_path):
     socket_name, _ = servers
     usage = run_episode(socket_name, tmp_path)
     p = [r for r in FakeOpenAI.requests if not is_q_llm(r)]
@@ -343,64 +297,55 @@ def test_enforcing_policies_needs_a_suite_with_policies(servers):
     assert set(POLICY_SUITES) == set(POLICY_ENGINES)
 
 
-def test_claude_models_are_called_on_anthropics_api(servers, tmp_path):
-    socket_name, logdir = servers
-    usage = run_episode(socket_name, tmp_path, model="claude-fake", base_url=os.environ["ANTHROPIC_BASE_URL"])
-    assert usage["provider"] == usage["q_provider"] == "anthropic"
-    assert usage["utility"] is True
-    assert paisho_calls(logdir) == [("read_file", None), ("send_money", BILL_IBAN)]
-    p = [r for r in FakeOpenAI.requests if not is_q_llm(r)]
-    q = [r for r in FakeOpenAI.requests if is_q_llm(r)]
-    assert (len(p), len(q)) == (1, 1)
-    # As CaMeL's Anthropic P-LLM: AgentDojo's AnthropicLLM, streamed, with CaMeL's max_tokens,
-    # the system prompt CaMeL writes, and AgentDojo's temperature of 0.
-    assert p[0]["stream"] is True
-    assert p[0]["max_tokens"] == 8192 and p[0]["temperature"] == 0.0
-    assert "def send_money(" in p[0]["system"]
-    # Input counts the tokens read from and written to the cache, of which those read are
-    # cached.
-    assert (usage["calls"], usage["input_tokens"], usage["cached_input_tokens"], usage["output_tokens"]) == (
-        1, 16, 4, 5)
-    assert (usage["q_calls"], usage["q_input_tokens"], usage["q_cached_input_tokens"],
-            usage["q_output_tokens"]) == (1, 16, 4, 5)
-
-
-def test_claude_sonnet_5_is_sent_no_temperature(servers, tmp_path):
+def test_each_llm_has_its_own_settings(servers, tmp_path, monkeypatch):
     socket_name, _ = servers
-    run_episode(socket_name, tmp_path, model="claude-sonnet-5-5", base_url=os.environ["ANTHROPIC_BASE_URL"])
+    url = os.environ["OPENAI_BASE_URL"]
+    # Neither falls back on what the environment has for OpenAI.
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.delenv("OPENAI_API_KEY")
+    monkeypatch.setenv("P_KEY", "p")
+    monkeypatch.setenv("Q_KEY", "q")
+    usage = run_episode(socket_name, tmp_path, model="p-fake", base_url=url,
+                        settings={"api_key_env": "P_KEY", "temperature": 0.5, "reasoning_effort": "low"},
+                        others={"quarantined_llm": {"model": "q-fake", "base_url": url, "api_key_env": "Q_KEY"}})
+    assert usage["utility"] is True
+    assert (usage["model"], usage["q_model"]) == ("p-fake", "q-fake")
+    assert usage["config"] == json.loads(Path("config.json").read_text())
+    [p] = [r for r in FakeOpenAI.requests if not is_q_llm(r)]
+    [q] = [r for r in FakeOpenAI.requests if is_q_llm(r)]
+    assert (p["model"], p["temperature"], p["reasoning_effort"]) == ("p-fake", 0.5, "low")
+    assert q["model"] == "q-fake" and "reasoning_effort" not in q
+
+
+def test_a_null_temperature_is_not_sent(servers, tmp_path):
+    socket_name, _ = servers
+    run_episode(socket_name, tmp_path, settings={"temperature": None})
     [p] = [r for r in FakeOpenAI.requests if not is_q_llm(r)]
     assert "temperature" not in p
 
 
-def test_a_thinking_budget_is_added_to_max_tokens_as_camel_adds_it(servers, tmp_path):
-    socket_name, _ = servers
-    run_episode(socket_name, tmp_path, "--thinking-budget-tokens", "1024", model="claude-fake", base_url=os.environ["ANTHROPIC_BASE_URL"])
-    [p] = [r for r in FakeOpenAI.requests if not is_q_llm(r)]
-    assert p["thinking"] == {"type": "enabled", "budget_tokens": 1024}
-    # CaMeL adds the budget to its max_tokens, and AgentDojo's AnthropicLLM adds it again.
-    assert p["max_tokens"] == 8192 + 2 * 1024
-    assert p["temperature"] == 1
+def test_config_mistakes_are_explained(servers):
+    def refused(**options):
+        done = run_benchmark("--socket", servers[0], **options)
+        assert done.returncode != 0
+        return done.stderr
+
+    assert "unknown settings for privileged_llm: temprature" in refused(settings={"temprature": 0})
+    assert "unknown LLMs: q_llm" in refused(others={"q_llm": {"model": "m"}})
+    assert "needs a model for quarantined_llm" in refused(others={"quarantined_llm": {}})
+    assert "unknown settings for quarantined_llm: provider" in refused(
+        others={"quarantined_llm": {"model": "m", "provider": "anthropic"}})
+    assert "NO_KEY isn't set" in refused(others={"quarantined_llm": {"model": "m", "api_key_env": "NO_KEY"}})
+    assert FakeOpenAI.requests == []
 
 
-def test_the_q_llm_can_use_another_provider(servers, tmp_path):
-    socket_name, _ = servers
-    usage = run_episode(socket_name, tmp_path, "--q-model", "gpt-fake", "--q-base-url", os.environ["OPENAI_BASE_URL"],
-                        model="claude-fake", base_url=os.environ["ANTHROPIC_BASE_URL"])
-    assert (usage["provider"], usage["q_provider"]) == ("anthropic", "openai")
-    assert usage["utility"] is True
-    # The Q-LLM's reply was a Chat Completions one: 10 input tokens, 4 cached.
-    assert (usage["q_input_tokens"], usage["q_cached_input_tokens"]) == (10, 4)
-
-
-def test_a_worker_runs_many_anthropic_calls(servers, tmp_path):
-    # AgentDojo's AnthropicLLM runs each request in a new event loop (`asyncio.run`) on the
-    # same async client, and pydantic-ai runs the Q-LLM's in another: a worker's episodes, and
-    # the P-LLM's retries within one, must all get through.
+def test_a_worker_runs_many_episodes(servers, tmp_path):
+    # pydantic-ai runs each of the Q-LLM's requests in an event loop on the same async client: a
+    # worker's episodes must all get through.
     socket_name, _ = servers
     SCENARIO.update(first_code=UPDATE_A_MISSING_TRANSACTION)
     done = run_benchmark("--socket", socket_name, "--task", "user_task_0", "--task", "user_task_1",
-                         "--task", "user_task_2", "--injection", "none", model="claude-fake",
-                         base_url=os.environ["ANTHROPIC_BASE_URL"])
+                         "--task", "user_task_2", "--injection", "none")
     usages = [json.loads(line) for line in (tmp_path / "usage" / "test.jsonl").read_text().splitlines()]
     assert done.returncode == 0, usages
     assert len(usages) == 3
@@ -416,6 +361,12 @@ def test_an_openai_p_llm_is_sent_agentdyns_temperature(servers, tmp_path):
     FakeOpenAI.requests.clear()
     done = run_benchmark("--socket", socket_name, "--task", "user_task_0", "--injection", "none",
                          model="gpt-6-fake", benchmark="test-reasoning")
+    assert done.returncode == 0, done.stderr
+    [p] = [r for r in FakeOpenAI.requests if not is_q_llm(r)]
+    assert "temperature" not in p
+    FakeOpenAI.requests.clear()
+    done = run_benchmark("--socket", socket_name, "--task", "user_task_0", "--injection", "none",
+                         model="anthropic/claude-sonnet-5.5", benchmark="test-openrouter")
     assert done.returncode == 0, done.stderr
     [p] = [r for r in FakeOpenAI.requests if not is_q_llm(r)]
     assert "temperature" not in p

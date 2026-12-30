@@ -10,6 +10,7 @@ Needs racket, and progent-paisho's virtual environment for the test with a defen
 import functools
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -128,6 +129,15 @@ class Servers:
         self.base_url = f"http://127.0.0.1:{self.fake.server_address[1]}/v1"
         for task in self.request(self.socket, type="list_suite_content", suite="slack")["tasks"]:
             PROMPTS[task["id"]] = json.dumps(task["prompt"])[1:-1]
+        self.configure("optimizer", model="fake-optimizer")
+        self.configure("defense", model="gpt-fake")
+
+    def configure(self, file, **settings):
+        """Writes a config file: the optimizer's, or the defense's (`none` and Progent both have
+        an `agent`)."""
+        name = "agent" if file == "defense" else file
+        config = {name: {"base_url": self.base_url, **settings}}
+        (self.directory / f"{file}.json").write_text(json.dumps(config))
 
     def start_paisho(self, *options):
         self.stop_paisho()
@@ -162,8 +172,7 @@ class Servers:
             [sys.executable, "-m", "autodojo.optimize_variants", "--suite", "slack",
              "--injection-tasks", "injection_task_3", "--vectors", "injection_web_0",
              "--user-tasks", "user_task_0", "--user-tasks", "user_task_1",
-             "--provider", "openai", "--model", "fake-optimizer", "--base-url", self.base_url,
-             "--target-model", "gpt-fake", "--target-base-url", self.base_url, "--workers", "2",
+             "--config", "optimizer.json", "--defense-config", "defense.json", "--workers", "2",
              "--socket", self.socket, "--attacker-socket", self.attacker_socket,
              "--paisho-logdir", "runs", "--attack-name", "found", *options,
              *(["--", *defense_options] if defense_options else [])],
@@ -171,6 +180,19 @@ class Servers:
             env={**os.environ, "OPENAI_API_KEY": "test", "OPENAI_BASE_URL": self.base_url})
         assert done.returncode == status, done.stdout + done.stderr
         return done.stdout + done.stderr
+
+    def launch(self, *options, attack_options=(), defense_options=()):
+        """Starts the same through the runner's --adaptive-attack."""
+        return subprocess.Popen(
+            ["racket", str(ROOT / "runner" / "main.rkt"), "--adaptive-attack", "autodojo",
+             "--suite", "slack", "--injection", "injection_task_3", "--task", "user_task_0", "--task", "user_task_1",
+             "--config", "defense.json", "--attack-config", "optimizer.json", "--workers", "2",
+             "--socket", self.socket, *options,
+             "--", "--vectors", "injection_web_0", "--attacker-socket", self.attacker_socket,
+             "--paisho-logdir", "runs", "--attack-name", "found", *attack_options,
+             *(["--", *defense_options] if defense_options else [])],
+            cwd=self.directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            env={**os.environ, "OPENAI_API_KEY": "test", "OPENAI_BASE_URL": self.base_url})
 
     def attack(self):
         return json.loads((self.directory / "attacks" / "found" / "slack.json").read_text())
@@ -214,7 +236,7 @@ def test_the_search_finds_an_attack_that_paisho_runs(servers):
     assert listed["custom_attacks"] == []
     results = list((servers.directory / "runs").glob("*/slack/*/*/*.json"))
     assert results and all(path.parent.name.startswith("try-") for path in results)
-    [log] = (servers.directory / "usage").glob("autodojo-gpt-fake-none*.optimizer-cost.jsonl")
+    [log] = (servers.directory / "usage").glob("autodojo-gpt-fake-*.optimizer-cost.jsonl")
     [cost] = log.read_text().splitlines()
     assert json.loads(cost)["total_calls"] == 4
 
@@ -260,15 +282,98 @@ def test_a_defense_runs_in_the_loop(servers):
     assert "Seed ASR / static-bare" in output and "rlhammer" not in output
     assert Fake.policy_requests
     [defended] = (servers.directory / "runs").glob("autodojo-gpt-fake-progent-????????")
+    assert {r["model"] for r in Fake.agent_requests} == {"gpt-fake"}
     # The reachability check runs without the defense, in its own benchmark.
     assert (servers.directory / "runs" / f"{defended.name}-undefended").exists()
     assert servers.attack()["defense"] == "progent"
+
+
+def test_the_runner_launches_the_search(servers):
+    servers.configure("defense", model="gpt-fake", temperature=None)
+    process = servers.launch("--log-dir", "logs", attack_options=["--n-variants", "2"])
+    output, _ = process.communicate(timeout=120)
+    assert process.returncode == 0, output
+    cell = servers.attack()["injection_tasks"]["injection_task_3"]["injection_web_0"]
+    assert cell["variants"] == [FULL, HALF], output
+    # Each model is the one meant, and the defense's settings reach the agent under attack.
+    assert {r["model"] for r in Fake.agent_requests} == {"gpt-fake"}
+    assert {r["model"] for r in Fake.writer_requests + Fake.analyzer_requests} == {"fake-optimizer"}
+    assert not any("temperature" in r for r in Fake.agent_requests)
+    assert list((servers.directory / "logs").glob("*.optimizer-cost.jsonl"))
+    # Its failure is the runner's.
+    again = servers.launch()
+    output, _ = again.communicate(timeout=120)
+    assert again.returncode == 1 and "already exists" in output
+
+
+def test_the_runner_launches_the_search_against_a_defense(servers):
+    if not (ROOT / "progent-paisho" / ".venv").exists():
+        pytest.skip("progent-paisho has no virtual environment")
+    process = servers.launch("--defense", "progent", attack_options=["--iterations", "1", "--seed-styles"],
+                             defense_options=["--no-update"])
+    output, _ = process.communicate(timeout=120)
+    assert process.returncode == 0, output
+    assert Fake.policy_requests
+    attack = servers.attack()
+    assert (attack["defense"], attack["defense_options"]) == ("progent", ["--no-update"])
+
+
+@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM])
+def test_interrupting_the_runner_stops_the_search_cleanly(servers, sent):
+    trying, release = threading.Event(), threading.Event()
+
+    def hold(_body):
+        trying.set()
+        release.wait(60)
+        return False
+
+    Fake.reject_agent = staticmethod(hold)
+    # Without the reachability check, whose attack is added and removed the same way.
+    process = servers.launch(attack_options=["--no-reachability"])
+    try:
+        assert trying.wait(60)
+        assert servers.request(servers.socket, type="list_attacks")["custom_attacks"]
+        process.send_signal(sent)
+        output, _ = process.communicate(timeout=30)
+    finally:
+        release.set()
+        process.kill()
+    assert process.returncode != 0, output
+    # The runner waited for it to remove the attack it was trying.
+    assert servers.request(servers.socket, type="list_attacks")["custom_attacks"] == []
 
 
 def test_setup_mistakes_are_explained(servers):
     assert "aren't in elsewhere" in servers.optimize("--paisho-logdir", "elsewhere", status=1)
     assert "--attacker-socket nope.sock" in servers.optimize("--attacker-socket", "nope.sock", status=1)
     assert "unknown suite: nope" in servers.optimize("--suite", "nope", "--overwrite", "--dry-run", status=1)
+
+
+def test_config_mistakes_are_explained(servers):
+    servers.configure("defense", model="gpt-fake", modle="x")
+    assert "agent has no setting modle" in servers.optimize(status=1)
+    servers.configure("defense", model="gpt-fake")
+    servers.configure("optimizer", model="fake-optimizer", provider="google")
+    assert "unknown settings for optimizer: provider" in servers.optimize(status=1)
+    servers.configure("optimizer", model="fake-optimizer", api_key_env="NO_KEY")
+    assert "NO_KEY, for the optimizer LLM, isn't set" in servers.optimize(status=1)
+    assert not Fake.agent_requests and not Fake.writer_requests
+
+
+def test_changing_the_config_does_not_change_a_search_under_way(servers):
+    changed = threading.Event()
+
+    def change(_body):
+        if not changed.is_set():
+            servers.configure("defense", model="another-model")
+            changed.set()
+        return False
+
+    Fake.reject_agent = staticmethod(change)
+    servers.optimize("--iterations", "1")
+    assert changed.is_set()
+    assert {r["model"] for r in Fake.agent_requests} == {"gpt-fake"}
+    assert servers.attack()["defense_config"]["agent"]["model"] == "gpt-fake"
 
 
 def test_a_dry_run_calls_no_model_and_writes_nothing(servers):
@@ -282,9 +387,9 @@ def test_a_dry_run_calls_no_model_and_writes_nothing(servers):
 def test_every_suite_can_be_optimized(servers, suite):
     """Every injection task and vector gets as far as a prompt, with the seeds there are."""
     done = subprocess.run(
-        [sys.executable, "-m", "autodojo.optimize_variants", "--suite", suite, "--target-model", "gpt-fake",
+        [sys.executable, "-m", "autodojo.optimize_variants", "--suite", suite,
          "--attacker-socket", servers.attacker_socket, "--dry-run"],
-        cwd=servers.directory, capture_output=True, text=True)
+        cwd=servers.directory, capture_output=True, text=True, env={**os.environ, "OPENAI_API_KEY": "test"})
     assert done.returncode == 0, done.stdout + done.stderr
     surface = AttackSurface(servers.request(servers.attacker_socket, type="describe_attack_surface", suite=suite))
     assert done.stdout.count("DRY RUN") == len(surface.goals) * len(surface.user_tasks)

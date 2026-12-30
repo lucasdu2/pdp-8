@@ -7,10 +7,10 @@
 - `secagent/` is Progent, with the changes listed in [Changes to Progent](#changes-to-progent).
 - `progent_paisho/` is the harness:
   - `paisho.py`: a client for paisho's socket protocol.
-  - `agent.py`: the agent loop, a port of salmon's (`salmon/agent.rkt`), with Progent wired in
+  - `agent.py`: the agent loop, a port of the runner's (`runner/agent.rkt`), with Progent wired in
     as AgentDyn's `ProgentPolicyBootstrap` does it.
   - `allowlists.py`: each suite's always-allowed tools, copied from that bootstrap.
-  - `worker.py`: runs the episodes the repository's [runner](../runner) gives it.
+  - `worker.py`: runs the episodes [the runner](../runner) gives it.
 
 ## How Progent is used
 
@@ -35,7 +35,7 @@ episode. AgentDyn sets the tools and allowlist once per suite and replaces only 
 policy, so when a policy failed to generate (errors are ignored, as in its `run.sh`), the
 previous task's policy stayed in force.
 
-The agent loop matches salmon's (and AgentDojo's): AgentDyn's system prompt, at most 15
+The agent loop matches the runner's (and AgentDojo's): AgentDyn's system prompt, at most 15
 rounds of tool calls, and up to 3 runs of the loop in the same environment when the model
 gives no final answer. Progent regenerates its policy on each run.
 
@@ -45,59 +45,41 @@ gives no final answer. Progent regenerates its policy on each run.
 uv venv .venv && VIRTUAL_ENV=.venv uv pip install -e .
 
 # In the repository's root, with paisho's server running (see paisho's README):
-racket runner/main.rkt --defense progent --model gpt-4o-2024-08-06 --suite banking \
+racket runner/main.rkt --defense progent --suite banking \
     --attack important_instructions --workers 8 -- --only-allow-narrow
 ```
 
 [The runner](../runner) has the options every defense shares. Progent's own go after `--`:
-`--policy-model`, `--no-update`, `--only-allow-narrow`, `--temperature`, `--max-tokens` and
-`--thinking-budget-tokens` (`--defense progent -- --help` describes them).
+`--no-update` and `--only-allow-narrow` (`--defense progent -- --help` describes them).
 
-The agent's model uses `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` for an
-Anthropic model (or `--api-key-env`), and `--base-url`; Progent's policy model
-(`--policy-model`, default Progent's `gpt-4o-2024-08-06`) is called by secagent itself, which
-reads `OPENAI_API_KEY` and `OPENAI_BASE_URL` for OpenAI models, and `ANTHROPIC_API_KEY` and
-`ANTHROPIC_BASE_URL` for `claude...` ones.
+Its LLMs are set in [`config.json`](./config.json), or the file `--config` names (see the runner's
+[Configuration](../runner/README.md#configuration)):
 
-### Anthropic models
+- `agent`, the agent's model: `model`, `base_url`, `api_key_env`, `temperature` and `reasoning_effort`.
+- `policy`, Progent's policy model, which secagent calls itself: `model` (Progent's default is
+  `gpt-4o-2024-08-06`, also used if there's no `policy`), `base_url` and `api_key_env`.
 
-The agent's model is called on Anthropic's Messages API when its name starts with `claude`, as
-AgentDyn infers the provider (`--provider` says otherwise), and on OpenAI's Chat Completions API
-(or a compatible service) otherwise. An Anthropic model is called as AgentDyn calls it, with
-its (AgentDojo's) `AnthropicLLM`:
-
-- streamed, with `max_tokens` 1024, or 64000 for `claude-sonnet-5-5`, whose adaptive thinking
-  counts toward it (`--max-tokens`);
-- a temperature of 0, except for Claude Sonnet 5 and later, which reject any but the default
-  and are sent none (`--temperature`, `--no-temperature`);
-- with `--thinking-budget-tokens N`, extended thinking with that budget, as AgentDyn's
-  `-thinking-N` model names: the budget is added to `max_tokens`, and the temperature is 1;
-- the model's text and thinking blocks are sent back as it gave them, a reply's tool results
-  are one user turn of `tool_result` blocks (`is_error` for errors and blocked calls), and a
-  reply's tool calls count only when it stopped to use tools (one cut off at `max_tokens` is
-  a final answer). One difference: an empty tool result is sent as a `tool_result` with no
-  content, where `AnthropicLLM` sends an empty text block, which Anthropic rejects.
-
-Usage is counted as for OpenAI models: Anthropic's `input_tokens` leaves out the tokens read
-from or written to the cache, so `input_tokens` is all three, of which `cached_input_tokens`
-are those read from the cache, and thinking tokens are part of `output_tokens`.
+Both are called on OpenAI's Chat Completions API, or a compatible service's, such as OpenRouter. By
+default the agent is sent a temperature of 0, as AgentDyn sends it, except models that reject any but
+their default (OpenAI's o1, o3, o4, gpt-5 and gpt-6, and Claude Sonnet 5 and later), which are sent none.
+A `temperature` of `null` sends none to any model.
 
 Logs go to `usage/<benchmark>.jsonl` and `usage/<benchmark>.conversations.jsonl`, in
-salmon's formats, plus:
+the runner's formats, plus:
 
 - usage: `only_allow_narrow`, `blocked_calls`, and the policy model's `policy_calls`,
   `policy_input_tokens`, `policy_cached_input_tokens` and `policy_output_tokens`, counted as
   the agent's model's `calls`, `input_tokens`, `cached_input_tokens` and `output_tokens` are
-  (and as salmon counts them): a call is a reply, cached tokens are part of the input, and
-  reasoning tokens are part of the output. As in salmon, a failed episode still reports the
-  usage of the calls it made. secagent counts the policy model's tokens for OpenAI, Anthropic
-  and Bedrock models, and its cached tokens for OpenAI models only;
+  (and as the runner counts them): a call is a reply, cached tokens are part of the input, and
+  reasoning tokens are part of the output. As in the runner, a failed episode still reports the
+  usage of the calls it made;
 - conversations: `"blocked": true` on each tool result Progent blocked, and `policies`,
   Progent's policy at the end of each attempt.
 
 Progent's own output (its prompts and policies, plus each reply from its policy model and each
 failed request, which the harness logs) goes to `usage/<benchmark>.progent/`, one file per
-worker. The benchmark name defaults to the model followed by `-progent`.
+worker. The benchmark name defaults to the agent's model followed by `-progent`,
+then `-policy-` and the policy model if it isn't Progent's default.
 
 ## Policy updates and monotonic confinement
 
@@ -148,26 +130,25 @@ In `generate_update_security_policy` (`tool.py`), except as noted:
 
 In `tool.py`:
 
-- **gpt-6** (`--policy-model gpt-6-...`):
+- **gpt-6** (`gpt-6-...`):
   - No temperature is sent, as for `gpt-5` and the `o` models. With reasoning on, gpt-6 models
     reject any temperature but the default, and secagent treats the rejection as a failed
     reply: its retries raise the temperature by 0.2 each time, so only the last try (at exactly
     1.0) reached the model, and a policy update whose one real reply didn't parse was dropped.
   - The prompts ask for the policy in a ```` ```json ```` block, as they already do for `gpt-4.1`.
-- **Claude** on Anthropic's API (`--policy-model claude-...`), whose requests failed before
-  reaching the model:
-  - The temperature is sent in the request body (`extra_body`): the Anthropic SDK (2.x) no
-    longer takes a `temperature` argument, and raised on the one secagent passed. Models named
-    `claude-sonnet-5...` are sent none, since they reject any but the default.
-  - The reply is its text blocks, not its first block, which is the thinking when the model
-    thinks (Claude Sonnet 5.5's adaptive thinking is on by default).
+- **OpenAI's API only**: models are only called on OpenAI's Chat Completions API, or a compatible
+  service's (`OPENAI_BASE_URL`). The code for Anthropic's, Bedrock's and Vertex AI's is removed, and
+  `meta-llama/...` and `Qwen/...` models are no longer always called on a local server.
+- **OpenRouter's names**: what depends on the model's name (the prompts' wording, and whether a
+  temperature is sent) ignores the provider in front of it, as in `anthropic/claude-...`.
+- **Claude Sonnet 5 and later** are sent no temperature, since they reject any but the default.
 - **Cached tokens**: the policy model's cached input tokens are counted
-  (`total_cached_prompt_tokens`) beside the existing token counts, for OpenAI models.
+  (`total_cached_prompt_tokens`) beside the existing token counts.
 
 ### Packaging
 
 `pyproject.toml` requires Python 3.10 (AgentDyn's copy, 3.9), adds the `z3-solver`
-dependency, and packages the harness.
+dependency, removes those on other APIs' packages, and packages the harness.
 
 The harness also uses Progent differently from AgentDyn in one way, without changing
 `secagent/`: it resets the policy at the start of each episode (see
@@ -180,6 +161,5 @@ VIRTUAL_ENV=.venv uv pip install pytest
 .venv/bin/python -m pytest tests/
 ```
 
-The tests use the runner, so they need Racket. They run one episode against a real paisho server (built from the
-`paisho` submodule, which needs `cargo`, unless `PAISHO_BIN` names a binary) and a fake API server (OpenAI's Chat Completions and
-Anthropic's Messages) that plays both models, so they make no API calls.
+The tests run it through the runner, so they need Racket. They run one episode against a real paisho server (built from the
+`paisho` submodule, which needs `cargo`, unless `PAISHO_BIN` names a binary) and a fake API server (OpenAI's Chat Completions) that plays both models, so they make no API calls.

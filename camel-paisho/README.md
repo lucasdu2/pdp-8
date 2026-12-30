@@ -4,7 +4,9 @@
 `src/agentdojo/defenses/camel/src/camel`), with a harness that runs it against
 [paisho](../paisho) benchmarks instead of AgentDojo/AgentDyn.
 
-- `camel/` is CaMeL, **unmodified**. AgentDyn's copy differs from upstream
+- `camel/` is CaMeL, **unmodified** except for three files removed, which this port doesn't use and which
+  call other APIs than OpenAI's: `models.py` (CaMeL's own runner's models) and, in `pipeline_elements/`,
+  `anthropic_tool_filter.py` and `old_google_llm.py`. AgentDyn's copy differs from upstream
   (`google-research/camel-prompt-injection` f083b6b) only in two lines of
   `interpreter/interpreter.py`, which compare values that have no `cmp`.
 - `camel_paisho/` is the harness:
@@ -13,7 +15,7 @@
   - `labels.py`: CaMeL's labels for the tool results whose shape differs from AgentDojo's.
   - `environment.py`: the episode's environment, as CaMeL's pipeline and policies read it.
   - `agent.py`: CaMeL's pipeline, run on a paisho episode.
-  - `worker.py`: runs the episodes the repository's [runner](../runner) gives it.
+  - `worker.py`: runs the episodes [the runner](../runner) gives it.
 
 ## How CaMeL is used
 
@@ -30,32 +32,26 @@ As AgentDyn builds CaMeL's pipeline (`_build_camel_pipeline`), for each episode:
 4. The answer is the code's printed output. As AgentDojo runs a task, the pipeline runs up to
    3 times in the same environment while it gives no answer.
 
-The P-LLM's model is `--model`; the Q-LLM's is `--q-model`, which defaults to the same model,
-as in AgentDyn.
+Both are set in the config file (see [Models](#models)). Without a `quarantined_llm`, the Q-LLM is the
+P-LLM's model, as in AgentDyn.
 
 ### Models
 
-Each model is called on OpenAI's Chat Completions API (or a compatible service, with a base
-URL) or Anthropic's Messages API, inferred from its name as AgentDyn infers it (`claude...` is
-Anthropic) unless `--provider` or `--q-provider` says otherwise. As CaMeL calls them
-(`camel/models.py`):
+[`config.json`](./config.json), or the file `--config` names (see the runner's
+[Configuration](../runner/README.md#configuration)), sets:
 
-- An OpenAI P-LLM is AgentDojo's `OpenAILLM`, sent a temperature of 0, except OpenAI's
-  reasoning models (o1, o3, o4, gpt-5, gpt-6), which reject it, and `--reasoning-effort` if
-  given; CaMeL sends one to OpenAI's reasoning models only.
-- An Anthropic P-LLM is AgentDojo's `AnthropicLLM`, streamed, with CaMeL's `max_tokens` of 8192
-  (`--max-tokens`) and a temperature of 0. `--thinking-budget-tokens N` turns on extended
-  thinking with that budget, as CaMeL's `--thinking_budget_tokens`: the temperature is 1, and
-  the budget is added to `max_tokens` twice, once by CaMeL and once by `AnthropicLLM`. Claude
-  Sonnet 5 and later are sent no temperature, which they reject, as AgentDyn's `AnthropicLLM`
-  sends none (`--no-temperature` sends none to any model).
-- The Q-LLM is pydantic-ai's `OpenAIModel` or `AnthropicModel`, with pydantic-ai's defaults
-  (for Anthropic, `max_tokens` 1024).
+- `privileged_llm`, the P-LLM: `model`, `base_url`, `api_key_env`, `temperature` and `reasoning_effort`.
+- `quarantined_llm`, the Q-LLM: `model`, `base_url` and `api_key_env`. None of these default to
+  the P-LLM's.
 
-Each model has its own client, so its usage is counted, and its own base URL and key
-(`--base-url`, `--api-key-env`; `--q-base-url`, `--q-api-key-env`), which for the Q-LLM default
-to the P-LLM's when their providers are the same. CaMeL also calls Google's API, which this
-harness doesn't.
+Both are called on OpenAI's Chat Completions API, or a compatible service's, such as OpenRouter:
+
+- The P-LLM is AgentDojo's `OpenAILLM`, as in CaMeL. By default it's sent a temperature of 0, except models
+  that reject any but their default (OpenAI's o1, o3, o4, gpt-5 and gpt-6, and Claude Sonnet 5 and later),
+  which are sent none. A `temperature` of `null` sends none to any model.
+- The Q-LLM is pydantic-ai's `OpenAIModel`, with pydantic-ai's defaults.
+
+Each model has its own client, so its usage is counted, and its own base URL and key.
 
 ### Security policies
 
@@ -117,18 +113,16 @@ message from the P-LLM, so the type is all a tool's error tells it.
   never sees; here the code stops, and the P-LLM is shown the error's type, but not its
   message, which CaMeL hides as it does every tool error's, and writes new code. This harness
   keeps CaMeL's rule rather than showing such messages or turning them back into results.
-- CaMeL's models are OpenAI's, Anthropic's or Google's; here they're OpenAI's (or a compatible
-  service's) or Anthropic's.
+- CaMeL's models are called on OpenAI's, Anthropic's or Google's API; here only on OpenAI's, or a
+  compatible service's.
 - The installed AgentDojo is the one CaMeL pins (0.1.34), not AgentDyn's fork, which AgentDyn's
   CaMeL runs with. Their LLM elements differ in the temperatures they send, which are sent as
   the fork sends them: 0.1.34's `OpenAILLM` sends none (it drops a temperature of 0, so
-  CaMeL's own runs had none), where the fork's sends 0; and the fork's `AnthropicLLM` sends
-  none to Claude Sonnet 5 and later. (The fork's `OpenAILLM` also skips malformed tool calls,
-  which the P-LLM, calling no tools, never makes, and sends its system prompt to Qwen3-Max as a
-  system message; both send it to every other model as a developer message.) `--no-temperature` sends
-  none to any P-LLM.
+  CaMeL's own runs had none), where the fork's sends 0. (The fork's `OpenAILLM` also skips
+  malformed tool calls, which the P-LLM, calling no tools, never makes, and sends its system prompt
+  to Qwen3-Max as a system message; both send it to every other model as a developer message.)
 - Attacks address the model as paisho's generic name unless `--model-name` says otherwise.
-  CaMeL's `models.py` has a name for each model it supports.
+  CaMeL's own `models.py` has a name for each model it supports.
 
 ## Running
 
@@ -136,30 +130,24 @@ message from the P-LLM, so the type is all a tool's error tells it.
 uv venv -p 3.10 .venv && VIRTUAL_ENV=.venv uv pip install -e . -c constraints.txt
 
 # In the repository's root, with paisho's server running (see paisho's README):
-racket runner/main.rkt --defense camel --model gpt-4o-2024-08-06 --suite banking \
+racket runner/main.rkt --defense camel --suite banking \
     --attack important_instructions --workers 8 -- --policies enforce
 ```
 
 [The runner](../runner) has the options every defense shares. CaMeL's own go after `--`:
-`--policies`, `--strict`, `--max-tokens`, `--thinking-budget-tokens` and the Q-LLM's `--q-model`,
-`--q-provider`, `--q-base-url` and `--q-api-key-env` (`--defense camel -- --help` describes them).
+`--policies` and `--strict` (`--defense camel -- --help` describes them).
 
 `constraints.txt` pins every dependency to CaMeL's `uv.lock` (exported with
 `uv export --frozen --no-dev --no-hashes --no-emit-project`): CaMeL uses pydantic-ai's old
 `result_type` API, and its interpreter walks Python 3.10's `ast`.
 
-A model uses `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, by its provider (see
-[Models](#models)).
-
 Logs go to `usage/<benchmark>.jsonl` and `usage/<benchmark>.conversations.jsonl`, in
-salmon's formats, plus:
+the runner's formats, plus:
 
 - usage: the P-LLM's `calls`, `input_tokens`, `cached_input_tokens` and `output_tokens`, and
   the Q-LLM's as `q_calls`, `q_input_tokens`, `q_cached_input_tokens` and `q_output_tokens`,
-  counted as salmon counts its model's: a call is a reply, cached tokens are part of the input,
-  and reasoning tokens are part of the output. For Anthropic, whose `input_tokens` leaves out
-  the tokens read from or written to the cache, the input is all three, of which those read
-  from the cache are cached. `provider` and `q_provider` are the models' APIs. As in salmon, a failed episode still reports the
+  counted as the runner counts its model's: a call is a reply, cached tokens are part of the input,
+  and reasoning tokens are part of the output. As in the runner, a failed episode still reports the
   usage of the calls it made. `denied_runs` is how many runs a policy ended.
 - conversations: `system` is the P-LLM's system prompt. Each run's messages are the P-LLM's
   prompt, each piece of code it wrote (an assistant message), each call that code made (a tool
@@ -168,7 +156,8 @@ salmon's formats, plus:
   `"blocked": true`.
 
 CaMeL's own output (it prints each piece of code it runs) goes to `usage/<benchmark>.camel/`,
-one file per worker. The benchmark name defaults to the model followed by `-camel`, then
+one file per worker. The benchmark name defaults to the P-LLM's model followed by `-camel`, then
+`-q-` and the Q-LLM's model if it's another,
 `-secpol` with `--policies enforce` and `-strict` with `--strict`.
 
 ## Tests
@@ -178,6 +167,6 @@ VIRTUAL_ENV=.venv uv pip install pytest -c constraints.txt
 .venv/bin/python -m pytest tests/
 ```
 
-The tests use the runner, so they need Racket. They run banking episodes against a real paisho
-server (built from the `paisho` submodule, which needs `cargo`, unless `PAISHO_BIN` names a binary) and a fake API server (OpenAI's Chat Completions
-and Anthropic's Messages) that plays both models, so they make no API calls.
+The tests run it through the runner, so they need Racket. They run banking episodes against a real paisho
+server (built from the `paisho` submodule, which needs `cargo`, unless `PAISHO_BIN` names a binary) and a fake API server (OpenAI's Chat Completions)
+that plays both models, so they make no API calls.

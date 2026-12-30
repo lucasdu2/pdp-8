@@ -1,13 +1,15 @@
 #lang racket/base
 
 ;; Runs a defense written in Python: a module of its own virtual environment, which connects to
-;; paisho itself. The module takes the runner's options and the defense's own, and:
+;; paisho itself. The module takes the defense's config file (`--config`), which sets its LLMs, the
+;; runner's options and the defense's own, and:
 ;;
-;; - with `--describe`, checks them and prints a JSON object with the `benchmark` name they give
-;;   and the `meta` to log with each episode;
+;; - with `--describe`, checks them and prints a JSON object with the `benchmark` name they give,
+;;   the `meta` to log with each episode, whose `config` is what the config file holds, and
+;;   `undefended` (see `prepared`);
 ;; - otherwise is a worker: it reads episodes from its input, one JSON object a line as in
 ;;   paisho's `pending`, runs each, and prints a JSON object with its `outcome`, `usage` and
-;;   `conversation` (see salmon's benchmark.rkt).
+;;   `conversation` (see benchmark.rkt).
 ;;
 ;; A worker's error output, where the defense's own output goes too, is kept in a file.
 
@@ -17,15 +19,19 @@
          racket/string
          racket/system)
 
-(provide python-help
+(provide python-path
+         python-help
          python-prepare
          (struct-out prepared))
 
 ;; What a defense's options come to: the benchmark's default name, what to log with each
-;; episode, and `make-start-worker`, which takes the benchmark's name and a directory for the
-;; defense's own output, and returns the `start-worker` that `run-episodes` takes.
-(struct prepared (benchmark meta make-start-worker))
+;; episode, `undefended`, and `make-start-worker`, which takes the benchmark's name and a directory
+;; for the defense's own output, and returns the `start-worker` that `run-episodes` takes.
+;; `undefended` is a config with which the runner's own agent runs the defended agent's model, for
+;; comparison.
+(struct prepared (benchmark meta undefended make-start-worker))
 
+;; The Python of `dir`'s virtual environment.
 (define (python-path dir)
   (define python (build-path dir ".venv" "bin" "python"))
   (unless (file-exists? python)
@@ -35,34 +41,39 @@
 (define (python-help dir module)
   (void (system* (python-path dir) "-m" module "--help")))
 
-(define (python-prepare name dir module options arguments)
+(define (python-prepare name dir module config options arguments)
   (define python (python-path dir))
-  (define all-arguments (append (list "-m" module) (runner-arguments options) arguments))
+  (define (all-arguments config)
+    (append (list "-m" module "--config" (if (path? config) (path->string config) config))
+            (runner-arguments options)
+            arguments))
   ;; Its errors (such as an unknown option) go to the user as it words them.
   (define description (open-output-string))
   (unless (parameterize ([current-output-port description] [current-input-port (open-input-string "")])
-            (apply system* python (append all-arguments '("--describe"))))
+            (apply system* python (append (all-arguments config) '("--describe"))))
     (raise-user-error 'runner "~a doesn't accept these options" name))
   (define described (string->jsexpr (get-output-string description)))
   (prepared (hash-ref described 'benchmark)
             (hash-ref described 'meta)
+            (hash-ref described 'undefended)
             (lambda (benchmark output-dir)
+              ;; Workers read a copy of the config, so they all run with what was checked, even if
+              ;; the file changes before they start.
+              (define used-config (build-path output-dir "config.json"))
+              (make-parent-directory* used-config)
+              (call-with-output-file used-config #:exists 'truncate
+                (lambda (out) (write-json (hash-ref (hash-ref described 'meta) 'config) out)))
               (define next-worker 0)
               (lambda ()
                 (set! next-worker (add1 next-worker))
                 (python-worker python
-                               (append all-arguments (list "--benchmark" benchmark))
+                               (append (all-arguments used-config) (list "--benchmark" benchmark))
                                (build-path output-dir (format "worker-~a.log" next-worker)))))))
 
 ;; The runner's options that a defense's module takes.
 (define (runner-arguments options)
   (append
-   (for*/list ([key (in-list '(model provider base-url api-key-env reasoning-effort socket))]
-               [value (in-value (hash-ref options key #f))]
-               #:when value
-               [argument (in-list (list (format "--~a" key) value))])
-     argument)
-   (if (hash-ref options 'no-temperature #f) '("--no-temperature") '())
+   (list "--socket" (hash-ref options 'socket))
    (for*/list ([suite (in-list (hash-ref options 'suites))]
                [argument (in-list (list "--suite" suite))])
      argument)))

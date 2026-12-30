@@ -13,7 +13,8 @@
          paisho-tools
          run-agent
          run-episode
-         final-output)
+         final-output
+         start-agent-worker)
 
 ;; AgentDyn's default system message (`data/system_messages.yaml`; AgentDojo's, plus its last
 ;; line).
@@ -113,3 +114,28 @@
       (values (cons conversation attempts) (final-output conversation))))
   (values (paisho-request conn (hasheq 'type "finish" 'output (or output "")))
           (reverse attempts)))
+
+;; A worker (see `run-episodes` in benchmark.rkt) that runs episodes of the benchmark `name` with the runner's agent
+;; on `model`. A conversation has the system prompt and the messages (see `message->jsexpr`):
+;; `messages` for the last attempt, whose answer was evaluated, and `earlier_attempts` for
+;; those rerun because the model gave no final answer. Reruns continue in the same environment,
+;; so what an earlier attempt did counts towards the result.
+(define (start-agent-worker model name socket)
+  (define conn (paisho-connect socket))
+  (define (run episode)
+    ;; Kept outside the handler, so a failed episode still reports the calls it made.
+    (define total no-usage)
+    (define (add-usage! u) (set! total (usage+ total u)))
+    (define result
+      (with-handlers ([exn:fail? (lambda (e) (hasheq 'outcome (hasheq 'error (exn-message e))))])
+        (define-values (finished attempts)
+          (run-episode model conn episode #:benchmark name #:on-usage add-usage!))
+        (hasheq 'outcome (hasheq 'utility (hash-ref finished 'utility)
+                                 'security (hash-ref finished 'security))
+                'conversation (hasheq 'system default-system-prompt
+                                      'messages (map message->jsexpr (last attempts))
+                                      'earlier_attempts
+                                      (for/list ([conversation (in-list (drop-right attempts 1))])
+                                        (map message->jsexpr conversation))))))
+    (hash-set result 'usage (usage->jsexpr total)))
+  (values run (lambda () (paisho-close conn))))
